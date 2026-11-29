@@ -14,6 +14,8 @@ import type {
   AgentInput,
   AgentOverview,
   AgentRun,
+  RunRetentionInfo,
+  RunCleanupResult,
   AgentTask,
   AgentTemplate,
   AgentTaskCreateRequest,
@@ -401,6 +403,27 @@ export class ApiClient {
     const res = await fetch(`${this.baseUrl}/api/agents/${encodeURIComponent(id)}/runs${qs ? `?${qs}` : ""}`);
     if (!res.ok) throw await this.toApiError(res, "Failed to list agent runs");
     return (await res.json()) as { runs: AgentRun[]; nextCursor?: string };
+  }
+
+  /** GET /api/agents/:id/runs/retention — 保留策略（P3-3：清理入口的说明；503 = 未装配） */
+  async getRunRetention(id: string): Promise<RunRetentionInfo> {
+    const res = await fetch(`${this.baseUrl}/api/agents/${encodeURIComponent(id)}/runs/retention`);
+    if (!res.ok) throw await this.toApiError(res, "Failed to read run retention");
+    return (await res.json()) as RunRetentionInfo;
+  }
+
+  /** POST /api/agents/:id/runs/cleanup — 手动清理（dryRun 先看会删多少；默认 kinds=dispatch+session） */
+  async cleanupAgentRuns(
+    id: string,
+    body: { before?: string; dryRun?: boolean; kinds?: string[] } = {},
+  ): Promise<RunCleanupResult> {
+    const res = await fetch(`${this.baseUrl}/api/agents/${encodeURIComponent(id)}/runs/cleanup`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw await this.toApiError(res, "Failed to cleanup run history");
+    return (await res.json()) as RunCleanupResult;
   }
 
   /** GET /api/agents/templates — 内置模板（P0 一键创建用） */

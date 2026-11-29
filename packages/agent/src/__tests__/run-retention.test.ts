@@ -1,4 +1,4 @@
-﻿/**
+/**
  * @fengagent/agent — 运行历史保留 / 清理（P3-3）测试
  *
  * 覆盖 TTL 清理的四条口径：
@@ -161,6 +161,27 @@ describe("RunRetention — 运行历史清理", () => {
       expect(result.skipped.dispatch).toBe(1); // old-running
       expect(count(fixture.tasksDb, "agent_tasks")).toBe(3); // running + new + other
       expect(count(fixture.tasksDb, "agent_task_events")).toBe(3);
+    } finally {
+      rmSync(fixture.dir, { recursive: true, force: true });
+    }
+  });
+
+  test("无可删终态记录时 skipped 仍报告（非终态早于 cut-off 的可见性）", () => {
+    const fixture = makeFixture();
+    try {
+      // 只有在跑的记录（早于 cut-off）：counts=0，但 skipped 不能因此漏报
+      addTask(fixture, { id: "only-running", agentId: "coder", status: "running", createdAt: NOW - 40 * DAY });
+      addTask(fixture, { id: "only-claimed", agentId: "coder", status: "claimed", createdAt: NOW - 35 * DAY });
+
+      const retention = new RunRetention({
+        dataRoot: fixture.dir,
+        now: () => NOW,
+      });
+      const result = retention.cleanup({ agentId: "coder", before: NOW - 30 * DAY });
+
+      expect(result.counts.dispatch).toBe(0);
+      expect(result.skipped.dispatch).toBe(2); // running + claimed 都要可见
+      expect(count(fixture.tasksDb, "agent_tasks")).toBe(2); // 什么都没删
     } finally {
       rmSync(fixture.dir, { recursive: true, force: true });
     }

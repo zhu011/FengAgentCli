@@ -356,10 +356,10 @@ export function SquadDetailView({
               .filter((r) => r.parentRunId === null)
               .map((root) => (
                 <div key={root.id}>
-                  <div className="permission-grants__item" data-run-id={root.id}>
+                  <div className="permission-grants__item" data-run-id={root.id} data-origin={root.origin ?? "leader"}>
                     <span className="permission-grants__tool">{root.assignee}</span>
                     <span className="permission-grants__badge permission-grants__badge--allow" title={root.blockedReason ?? undefined}>
-                      leader · {RUN_STATUS[root.status] ?? root.status}
+                      {root.origin === "pool" ? "池 · " : "leader · "}{RUN_STATUS[root.status] ?? root.status}
                       {root.status === "waiting_approval" && root.blockedReason ? ` · ${root.blockedReason.slice(0, 24)}` : ""}
                     </span>
                     <span className="ag-runtime-card__meta" style={{ marginLeft: "auto", opacity: 0.8 }}>
@@ -373,6 +373,7 @@ export function SquadDetailView({
                         key={child.id}
                         className="permission-grants__item"
                         data-run-id={child.id}
+                        data-origin={child.origin ?? "member"}
                         style={{ marginLeft: 24 }}
                       >
                         <span className="permission-grants__tool">{child.assignee}</span>

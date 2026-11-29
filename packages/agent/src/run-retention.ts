@@ -185,10 +185,9 @@ export class RunRetention {
 
     const ids = queryIds(db, `SELECT id FROM agent_tasks WHERE ${where.join(" AND ")}`, params);
     counts.dispatch = ids.length;
-    if (ids.length === 0) return;
-
-    // 同口径统计「因为还在跑而没被清」的条数（手动清理的可见性）
+    // 同口径统计「因为还在跑而没被清」的条数（手动清理的可见性；与是否存在可删记录无关）
     skipped.dispatch = this.countNonTerminal(db, columns, input, cutoff);
+    if (ids.length === 0) return;
 
     if (dryRun) {
       counts.events = this.countEvents(db, ids);

@@ -213,6 +213,37 @@ try {
   check("审批面板：审计流含 request 发起行", (approvalsText ?? "").includes("发起"));
   mkdirSync(OUT, { recursive: true });
   await page.screenshot({ path: join(OUT, "squad-real-detail.png"), fullPage: true });
+
+  // ⑩ P3-3：agent 运行历史清理入口（真后端：dryRun 预演 → 确认真删 → 列表刷新）
+  await page.goto(`${BASE}/?view=teams&sub=agents`, { waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[data-agent-id="leader-a"]', { timeout: 15_000 });
+  await page.locator('[data-agent-id="leader-a"]').click();
+  await page.waitForSelector('[data-testid="agent-overview"]', { timeout: 8000 });
+  await page.locator('.tm-subnav__chip', { hasText: "运行历史" }).click();
+  await page.waitForSelector('[data-testid="agent-runs"]', { timeout: 5000 });
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="runs-retention-info"]')?.textContent?.includes("保留 30 天"),
+    null, { timeout: 8000 },
+  );
+  check("运行历史：保留策略说明渲染（保留 30 天 · 自动清理开）",
+    (await page.locator('[data-testid="runs-retention-info"]').textContent() ?? "").includes("自动清理开"));
+  await page.fill('input[aria-label="清理点（早于该日期）"]', new Date().toISOString().slice(0, 10));
+  await page.locator('[data-testid="runs-cleanup-btn"]').click();
+  await page.waitForSelector('[data-testid="runs-cleanup-preview"]', { timeout: 8000 });
+  const previewText = await page.locator('[data-testid="runs-cleanup-preview"]').textContent();
+  check("清理预演（dryRun）：终态派单计数 ≥ 1、进行中跳过说明", /派单 [1-9]/.test(previewText ?? ""));
+  await page.screenshot({ path: join(OUT, "agent-runs-cleanup-preview.png"), fullPage: true });
+  await page.locator('[data-testid="runs-cleanup-preview"] button', { hasText: "确认清理" }).click();
+  await page.waitForSelector('[data-testid="runs-cleanup-done"]', { timeout: 8000 });
+  const doneText = await page.locator('[data-testid="runs-cleanup-done"]').textContent();
+  check("确认清理：已清理提示（派单 ≥ 1）", /已清理/.test(doneText ?? "") && /派单 [1-9]/.test(doneText ?? ""));
+  await page.locator('.tm-subnav__chip', { hasText: "派单" }).click();
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="agent-runs"]')?.textContent?.includes("暂无运行记录"),
+    null, { timeout: 8000 },
+  );
+  check("清理后「派单」过滤页为空（终态记录已删）", true);
+  await page.screenshot({ path: join(OUT, "agent-runs-cleanup-done.png"), fullPage: true });
   await browser.close();
   check("浏览器渲染：真数据列表 + 详情 + 运行树", true);
 } finally {

@@ -24,6 +24,8 @@ import type {
   AgentCard,
   AgentDetail,
   AgentRun,
+  RunRetentionInfo,
+  RunCleanupResult,
   AgentSkillMount,
   AgentTemplate,
 } from "../api/types.ts";
@@ -463,7 +465,7 @@ function AgentDetailView({
       {error && <div className="ag-page__hint ag-page__hint--error">{error}</div>}
 
       {tab === "overview" ? <AgentOverviewPane source={source} id={id} /> : null}
-      {tab === "runs" ? <AgentRunsPane source={source} id={id} /> : null}
+      {tab === "runs" ? <AgentRunsPane source={source} client={client} id={id} /> : null}
       {tab === "config" ? (
         <AgentConfigPane
           detail={detail}
@@ -583,11 +585,18 @@ function AgentOverviewPane({ source, id }: { source: AgentSource; id: string }) 
 
 /* ────────────────────────────── 运行历史 ────────────────────────────── */
 
-function AgentRunsPane({ source, id }: { source: AgentSource; id: string }) {
+function AgentRunsPane({ source, client, id }: { source: AgentSource; client: ApiClient; id: string }) {
   const [kind, setKind] = useState<"" | AgentRun["kind"]>("");
   const [runs, setRuns] = useState<AgentRun[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // P3-3：保留策略（说明文案）+ 手动清理（dryRun 预演 → 确认真删）
+  const [retention, setRetention] = useState<RunRetentionInfo | null>(null);
+  const [retentionNote, setRetentionNote] = useState<string | null>(null);
+  const [before, setBefore] = useState("");
+  const [preview, setPreview] = useState<RunCleanupResult | null>(null);
+  const [cleaning, setCleaning] = useState(false);
+  const [cleanupMsg, setCleanupMsg] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     setLoading(true);
@@ -606,8 +615,124 @@ function AgentRunsPane({ source, id }: { source: AgentSource; id: string }) {
     void reload();
   }, [reload]);
 
+  useEffect(() => {
+    void (async () => {
+      try {
+        setRetention(await client.getRunRetention(id));
+      } catch (err) {
+        // 503（未装配）等：入口置灰，说明原样展示
+        setRetentionNote(err instanceof Error ? err.message : "运行历史清理不可用");
+      }
+    })();
+  }, [client, id]);
+
+  /** yyyy-mm-dd → ISO（该日末尾，且钳制到当前时间——「清理今天」即清到此刻为止的终态记录） */
+  function cleanupBody(dryRun: boolean): { before?: string; dryRun?: boolean } {
+    return {
+      ...(before
+        ? {
+            before: new Date(
+              Math.min(new Date(`${before}T23:59:59.999`).getTime(), Date.now()),
+            ).toISOString(),
+          }
+        : {}),
+      ...(dryRun ? { dryRun: true } : {}),
+    };
+  }
+
+  async function startCleanup() {
+    if (cleaning) return;
+    setCleaning(true);
+    setError(null);
+    setCleanupMsg(null);
+    setPreview(null);
+    try {
+      setPreview(await client.cleanupAgentRuns(id, cleanupBody(true)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "清理预演失败");
+    } finally {
+      setCleaning(false);
+    }
+  }
+
+  async function confirmCleanup() {
+    if (cleaning || !preview) return;
+    setCleaning(true);
+    setError(null);
+    try {
+      const r = await client.cleanupAgentRuns(id, cleanupBody(false));
+      setCleanupMsg(
+        `已清理：派单 ${r.counts.dispatch}（事件 ${r.counts.events}）· 会话 ${r.counts.session}（消息 ${r.counts.messages}）`,
+      );
+      setPreview(null);
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "清理失败");
+    } finally {
+      setCleaning(false);
+    }
+  }
+
   return (
     <div data-testid="agent-runs">
+      <div className="tm-libhead" style={{ marginBottom: 8 }}>
+        <span className="ag-runtime-card__meta" data-testid="runs-retention-info">
+          {retention
+            ? retention.keepForever
+              ? "运行历史：永久保留"
+              : `运行历史：保留 ${retention.ttlDays} 天 · 自动清理${retention.autoClean ? "开" : "关"}`
+            : (retentionNote ?? "")}
+        </span>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input
+            type="date"
+            className="ag-form__select"
+            aria-label="清理点（早于该日期）"
+            title={retention?.keepForever ? "永久保留模式下必选清理日期" : "可选：自定义清理点（早于该日期的终态记录被清，缺省按保留天数）"}
+            value={before}
+            onChange={(e) => setBefore(e.target.value)}
+            disabled={retentionNote !== null}
+          />
+          <button
+            type="button"
+            className="ag-btn ag-btn--mini"
+            data-testid="runs-cleanup-btn"
+            disabled={cleaning || retentionNote !== null}
+            title="先预演（只数不删），确认后真删；只清终态记录"
+            onClick={() => void startCleanup()}
+          >
+            {cleaning ? <Loader2 className="ag-page__spin" size={12} aria-hidden="true" /> : null}
+            清理历史
+          </button>
+        </div>
+      </div>
+      {preview && (
+        <div className="ag-page__hint" data-testid="runs-cleanup-preview">
+          将清理（早于 {new Date(preview.cutoff).toLocaleString()}）：派单 {preview.counts.dispatch}（事件 {preview.counts.events}）· 会话 {preview.counts.session}（消息 {preview.counts.messages}）
+          {preview.skipped.dispatch > 0 || preview.skipped.session > 0
+            ? `；跳过进行中：派单 ${preview.skipped.dispatch} · 会话 ${preview.skipped.session}`
+            : ""}
+          <button
+            type="button"
+            className="ag-btn ag-btn--mini ag-btn--primary"
+            style={{ marginLeft: 12 }}
+            disabled={cleaning}
+            onClick={() => void confirmCleanup()}
+          >
+            确认清理
+          </button>
+          <button
+            type="button"
+            className="ag-btn ag-btn--mini ag-btn--ghost"
+            style={{ marginLeft: 6 }}
+            disabled={cleaning}
+            onClick={() => setPreview(null)}
+          >
+            取消
+          </button>
+        </div>
+      )}
+      {cleanupMsg && <div className="ag-page__hint" data-testid="runs-cleanup-done">{cleanupMsg}</div>}
       <div className="ag-filter tm-subnav" role="tablist">
         {(
           [

@@ -626,6 +626,33 @@ export interface AgentDetail extends AgentCard {
   visibility: "private" | "workspace";
 }
 
+/* ─── P3-3：运行历史保留 / 手动清理（GET/POST /api/agents/:id/runs/…） ── */
+
+/** 保留策略（GET /api/agents/:id/runs/retention；503 = 清理未装配） */
+export interface RunRetentionInfo {
+  ttlDays: number;
+  keepForever: boolean;
+  autoClean: boolean;
+  /** 默认清理点（ISO）；null = 永久保留，手动清理须显式传 before */
+  cutoff: string | null;
+  serverNow: string;
+}
+
+/** 手动清理结果（POST /api/agents/:id/runs/cleanup；dryRun 与真删同口径） */
+export interface RunCleanupResult {
+  ok: boolean;
+  ttlDays: number;
+  keepForever: boolean;
+  autoClean: boolean;
+  /** 本次实际使用的清理点（传了 before 就是它，否则按 TTL 算） */
+  cutoff: string;
+  dryRun: boolean;
+  kinds: string[];
+  counts: { dispatch: number; events: number; session: number; messages: number; group: number };
+  /** 早于清理点但非终态（租约/重试中）而跳过的记录数 */
+  skipped: { dispatch: number; session: number };
+}
+
 /** 内置模板（P0：一键创建 agent） */
 export interface AgentTemplate {
   id: string;
@@ -830,6 +857,11 @@ export interface SquadRunNode {
   blockedReason: string | null;
   /** 该 run 对应的执行任务 id（深链 /api/agent-tasks/:id） */
   agentTaskId: string | null;
+  /**
+   * 节点来源（P3-3）：`leader` = 队长；`member` = 队长派给成员；
+   * `pool` = 任务池认领（根节点、无 leader 父）。缺省按 member 兼容。
+   */
+  origin?: "leader" | "member" | "pool";
 }
 
 /** 创建/编辑小队载荷 */

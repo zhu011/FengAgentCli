@@ -96,7 +96,7 @@ try {
   await api.call("/api/agents/worker-c/skills", "POST", { name: "frontend" });
 
   // ① pool 任务进池（带 skillTags）+ assigned 缺省不进池（⑤）
-  const pooled = await api.call("/api/agent-tasks", "POST", { claimPolicy: "pool", poolScope: "fe-team", skillTags: ["frontend"], content: "梳理登录页错误提示文案" });
+  const pooled = await api.call("/api/agent-tasks", "POST", { claimPolicy: "pool", poolScope: "fe-team", skillTags: ["frontend"], content: "SLOW 梳理登录页错误提示文案" });
   const plain = await api.call("/api/agent-tasks", "POST", { agent: "reviewer", content: "点名任务（不进池）" });
   check("pool 任务进池（201）+ assigned 缺省点名派发（不进池）",
     pooled.status === 201 && plain.status === 201 && (plain.body?.claimPolicy ?? "assigned") === "assigned");
@@ -125,6 +125,28 @@ try {
   check("pool 视图渲染（claimedBy + leaseExpiresAt + leaseExpired=false）",
     Boolean(claimedEntry) && claimedEntry.claimedBy === "worker-c" && Boolean(claimedEntry.leaseExpiresAt) && claimedEntry.leaseExpired === false);
 
+  // ④b 池任务进运行树（P3-3）：认领即写根节点（origin=pool）；全局池（无 poolScope）不进树
+  const squadRuns1 = await api.call("/api/squads/fe-team/runs");
+  const poolNode = (squadRuns1.body ?? []).find((n) => n.agentTaskId === pooledId);
+  check("认领即进小队运行树（根节点 origin=pool · assignee=worker-c）",
+    Boolean(poolNode) && poolNode.origin === "pool" && poolNode.parentRunId === null && poolNode.assignee === "worker-c");
+  const globalTask = await api.call("/api/agent-tasks", "POST", { claimPolicy: "pool", content: "全局池任务（不属于任何小队）" });
+  const globalClaim = await api.call(`/api/agent-tasks/${globalTask.body?.id}/claim`, "POST", { agent: "coder" });
+  const squadRuns2 = await api.call("/api/squads/fe-team/runs");
+  check("全局池认领不进小队运行树（只对 poolScope 生效）+ 认领 200",
+    globalClaim.status === 200 && !(squadRuns2.body ?? []).some((n) => n.agentTaskId === globalTask.body?.id));
+
+  // ④c 运行历史手动清理（P3-3 复验）：dryRun 与真删同口径；只删终态，进行中被跳过
+  const before = new Date().toISOString();
+  const dry = await api.call("/api/agents/worker-c/runs/cleanup", "POST", { before, dryRun: true });
+  check("cleanup dryRun：claimed（非终态）被跳过、数字与真删同口径",
+    dry.status === 200 && dry.body?.dryRun === true && (dry.body?.skipped?.dispatch ?? 0) >= 1);
+  const real = await api.call("/api/agents/worker-c/runs/cleanup", "POST", { before });
+  const taskAfter = await api.call(`/api/agent-tasks/${pooledId}`);
+  check("cleanup 真删：非终态任务保留（SLOW 任务仍在 running）",
+    real.status === 200 && real.body?.dryRun === false && (real.body?.skipped?.dispatch ?? 0) >= 1 &&
+    taskAfter.status === 200 && taskAfter.body?.task?.status === "running");
+
   // ⑥ 浏览器渲染（真数据截图）：再建一条 pool 任务让认领列表非空
   await api.call("/api/agent-tasks", "POST", { claimPolicy: "pool", poolScope: "fe-team", content: "排查 CI 偶发红用例" });
   const browser = await chromium.launch();
@@ -137,8 +159,13 @@ try {
   const poolText = await page.locator('[data-testid="squad-task-pool"]').textContent();
   check("浏览器渲染：认领列表（真数据）+ 已认领/租约态区",
     (poolText ?? "").includes("排查 CI 偶发红") && (poolText ?? "").includes("持有"));
+  // P3-3：运行树显示池任务（池徽标 + data-origin=pool）
+  await page.waitForSelector('[data-testid="squad-runs"] [data-origin="pool"]', { timeout: 8000 });
+  const poolRowText = await page.locator('[data-testid="squad-runs"] [data-origin="pool"]').first().textContent();
+  check("运行树：池任务根节点渲染（池徽标 + 认领人）",
+    (poolRowText ?? "").includes("worker-c") && (poolRowText ?? "").includes("池"));
   mkdirSync(OUT, { recursive: true });
-  await page.screenshot({ path: join(OUT, "task-pool-real.png"), fullPage: true });
+  await page.screenshot({ path: join(OUT, "task-pool-runtree.png"), fullPage: true });
   await browser.close();
   check("截图完成", true);
 } finally {
