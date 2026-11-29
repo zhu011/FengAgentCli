@@ -41,11 +41,16 @@
 | 🧲 | **插件市场** | Settings「市场」tab：浏览/搜索 4000+ 社区策展插件，一键 npm 安装，A/B/C 三档兼容徽标 |
 | 🧩 | **WebUI 插件扩展面** | `fengagent.webui` 协议：插件向前端注册 slot（导航 / 设置 / 会话侧栏），装上即渲染 |
 | ⚙️ | **Settings 热切换** | 网页里配 Provider / 模型 / API Key，保存即热切换，无需重启宿主 |
+| 🤖 | **智能体实体** | 智能体是一等公民：模板一键创建、runtime 1:1 绑定、概览指标、三类运行历史统一时间线 |
+| 🧰 | **技能库** | 四路导入（手动/URL/本地/运行时复制）+ 版本快照回滚 + 挂载到智能体（卸载不删内容） |
+| 🛡️ | **小队与审批** | 队长模式/auto 分配、负责人确认（三档授权+上抛+审计）、等待态（裁决后续跑）、任务池认领 |
+| 🔐 | **权限面板** | 会话审批卡片 + 全局规则可加可撤（allow/ask/deny），跨会话立即生效 |
+| 🔌 | **Multica 运行时** | `fengagent runtime install` 注册为 Multica 运行时，被桌面端调度（ACP 协议） |
 
 ## 🚀 快速开始
 
 > 🚀 **新手推荐**：[docs/QUICKSTART.md](docs/QUICKSTART.md) — 从安装到全部功能的快速上手
-> （TUI / WebUI / 接入外部 Agent / 团队派单 / 群聊 / 插件市场 / Settings 配置）。
+> （TUI / WebUI / 接入外部 Agent / 团队派单 / 群聊 / 插件市场 / Settings 配置 / Multica 运行时接入）。
 
 **环境要求**：Bun ≥ 1.3.0 + 任一 LLM API Key（Anthropic / OpenAI / OpenAI-Compatible / Google / Bedrock）。
 
@@ -173,7 +178,7 @@ powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows
 
 | 文档 | 说明 |
 |------|------|
-| [快速上手](docs/QUICKSTART.md) | 小白向：从安装到全部功能（含团队 / 群聊 / 插件市场 / Settings） |
+| [快速上手](docs/QUICKSTART.md) | 小白向：从安装到全部功能（含团队 / 群聊 / 插件市场 / Settings / Multica 接入 / 智能体 / 技能库 / 小队 / 权限面板） |
 | [操作手册](docs/GUIDE-CORDIS.md) | 从安装到每个功能的可照抄命令 + 预期输出（新手推荐） |
 | [架构设计](docs/ARCHITECTURE-CORDIS.md) | Cordis 插件化 + 对话图 + 事件溯源设计 |
 | [配置参考](docs/CONFIGURATION.md) | 环境变量、配置文件、权限规则 |
@@ -181,12 +186,14 @@ powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows
 | [扩展指南](docs/EXTENDING.md) | 添加 Provider / 工具 / 插件 / Agent / Skill |
 | [插件与市场](docs/PLUGINS.md) | 插件管理面、`fengagent.webui` 协议、插件市场契约（安装闸门 / 三档判定） |
 | [接入外部 Agent](docs/AGENTS-DISPATCH.md) | `runtimes.json` 注册表、派单任务 7 态与事件流 |
+| [AI 团队平台规格](docs/AI-TEAM-PLATFORM-SPEC.md) | 智能体 / 技能库 / 小队 / 审批 / 任务池的完整设计（P0-P3） |
 | [群聊契约](docs/GROUPS.md) | 多 Agent 群聊模型（群 / 消息 / 流式事件 / 拍板收口） |
 | [Settings 服务面](docs/SETTINGS.md) | 模型设置 API、`settings.json`、热切换与 Key 掩码 |
 | [dsh 互通契约](docs/DSH-CONTRACT-MAP.md) | dsh ↔ FengAgentCli 服务契约映射（插件双向互通） |
 | [实验沙箱](docs/SANDBOX.md) | 沙箱安全模型与编程接口 |
 | [评测与自优化](docs/EVALUATION.md) | 可观测性接入、评测模块使用手册、自优化流程 |
 | [RSI 日常使用指南](docs/RSI-USAGE.md) | 测试集 JSON 结构与路径、`eval --judge` 产卡、对话自动注入、`FENG_REFLECT_*` 开关、观察与边界 |
+| [上手审视](docs/ONBOARDING-AUDIT.md) | 零门槛审视：全流程门槛清单 + 简化建议（纯文档/需代码分列） |
 | [在线文档站](https://zhu011.github.io/FengAgentCli/) | 交互式文档 |
 
 ## 🧱 项目结构
