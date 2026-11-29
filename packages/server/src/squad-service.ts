@@ -32,6 +32,7 @@ import {
   composeSquadWakePrompt,
   isTerminalTaskStatus as isTerminalAgentTaskStatus,
   type AgentRegistry,
+  type AgentTaskRecord,
   type ApprovalAuditEntry,
   type ApprovalRequest,
   type ApprovalScope,
@@ -91,6 +92,9 @@ export interface SquadInfoDto {
   archived: boolean;
 }
 
+/** 运行树节点来源（P3-3：池任务认领也会进树） */
+export type SquadRunOrigin = "leader" | "member" | "pool";
+
 /** 与 WebUI `SquadRunNode` 契约一致 */
 export interface SquadRunNodeDto {
   id: string;
@@ -103,6 +107,11 @@ export interface SquadRunNodeDto {
   blockedReason: string | null;
   /** 该 run 对应的执行任务（深链到 /api/agent-tasks/:id） */
   agentTaskId: string | null;
+  /**
+   * 节点来源：`leader` = 队长；`member` = 队长派给成员；`pool` = 任务池认领
+   * （根节点、无 leader 父）。前端据此把池任务与队长派活区分展示。
+   */
+  origin: SquadRunOrigin;
 }
 
 /** 派单结果（前端只需要 taskId） */
@@ -456,6 +465,124 @@ export class SquadService {
     return this.store.listTasks(squadId);
   }
 
+  // ──────────────────────────────────────────────
+  // 池任务进运行树（P3-3）
+  // ──────────────────────────────────────────────
+
+  /**
+   * 池任务认领成功后写进小队运行树。
+   *
+   * 与队长派活不同，池任务是**根节点**（没有 leader 父）：认领即建一条
+   * `squad_task`（`isLeader=false`、无 `parentId`）+ 一条 `squad_run`，并挂终态
+   * 跟踪；小队运行树因此能看到「谁捡了池里哪条活、跑到什么状态」。
+   *
+   * 三条边界：
+   * - 只对 `poolScope` 非空的池任务生效（全局池不属于任何小队）；
+   * - **幂等**：同一 `agentTaskId` 已有节点时只把它拉回 running 并复用原 run
+   *   （认领只可能成功一次，这里防的是重启/重入重复插）；
+   * - **不抛错**：认领已经原子完成，运行树登记失败只记 warn，不能把 200 变 500。
+   *
+   * @param task - 认领成功的池任务记录
+   */
+  recordPoolClaim(task: AgentTaskRecord): void {
+    const squadId = task.poolScope ?? "";
+    if (squadId === "") return;
+    const agentId = task.agentId ?? "";
+    if (agentId === "") return;
+    try {
+      const existing = this.store
+        .listTasks(squadId)
+        .find((item) => item.agentTaskId === task.id);
+      if (existing) {
+        this.mapStore(() =>
+          this.store.updateTask(existing.id, {
+            status: "running",
+            assigneeId: agentId,
+            blockedReason: null,
+            finishedAt: null,
+          }),
+        );
+        if (existing.runId !== undefined) {
+          this.store.updateRun(existing.runId, { status: "running", endedAt: null });
+        }
+        this.track(existing.id);
+        return;
+      }
+
+      const title = titleOf(task.content);
+      const squadTask = this.mapStore(() =>
+        this.store.createTask({
+          squadId,
+          isLeader: false,
+          assigneeId: agentId,
+          title,
+          content: task.content,
+          status: "running",
+          agentTaskId: task.id,
+        }),
+      );
+      const run = this.mapStore(() =>
+        this.store.createRun({
+          squadId,
+          squadTaskId: squadTask.id,
+          agentId,
+          title,
+        }),
+      );
+      this.store.updateTask(squadTask.id, { runId: run.id });
+      this.track(squadTask.id);
+      log.info(
+        "pool",
+        `池任务 ${task.id} 被 ${agentId} 认领，已进小队 ${squadId} 运行树（${squadTask.id} / ${run.id}）`,
+      );
+    } catch (err) {
+      log.warn(
+        "pool",
+        `池任务 ${task.id} 运行树登记失败（认领结果不受影响）: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  /**
+   * 池任务租约过期退回池子后，把运行树里的节点收成 `cancelled`。
+   *
+   * 节点不能永远挂 running（那一轮压根没人执行）；重新认领会新开一条节点。
+   * 同样不抛错：租约回收是后台动作，不能因为运行树写失败中断。
+   *
+   * @param agentTaskId - 被退回池子的执行任务 id
+   * @param reason - 退回原因（写进节点 error，排障用）
+   */
+  closePoolTask(agentTaskId: string, reason: string): void {
+    try {
+      const task = this.findTaskByAgentTaskId(agentTaskId);
+      if (!task) return;
+      if (task.status === "completed" || task.status === "failed" || task.status === "cancelled") {
+        return;
+      }
+      const finishedAt = Date.now();
+      this.mapStore(() =>
+        this.store.updateTask(task.id, {
+          status: "cancelled",
+          error: reason,
+          finishedAt,
+        }),
+      );
+      if (task.runId !== undefined) {
+        this.store.updateRun(task.runId, { status: "cancelled", endedAt: finishedAt });
+      }
+      log.warn("pool", `池任务 ${agentTaskId} 退回池子，运行树节点 ${task.id} 已收口`);
+    } catch (err) {
+      log.warn(
+        "pool",
+        `池任务 ${agentTaskId} 退回后运行树收口失败: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
   /** auto 协调器状态（成员运行态 / 任务计数 / 事件流） */
   coordinatorStatus(squadId: string): SquadAutoStatusDto {
     this.requireSquad(squadId);
@@ -731,6 +858,13 @@ export class SquadService {
     const task = this.store.getTask(squadTaskId);
     if (!task) return;
     if (task.agentTaskId !== undefined && done.id !== task.agentTaskId) return;
+    // 已经收口（含池任务租约回收时 closePoolTask 关掉的节点）不再让迟到的终态覆盖
+    if (
+      task.finishedAt !== undefined &&
+      (task.status === "completed" || task.status === "failed" || task.status === "cancelled")
+    ) {
+      return;
+    }
     // 等裁决：成员这一轮停了也不能判死整轮，状态留 waiting_approval，裁决后由
     // leaveWaitingApproval 续跑（run 同样保持等待态，UI 才不会闪成 failed）。
     if (task.status === "waiting_approval") {
@@ -1056,5 +1190,13 @@ function toRunDto(run: SquadRunRecord, task?: SquadTaskRecord): SquadRunNodeDto 
     startedAt: new Date(run.startedAt).toISOString(),
     blockedReason: task?.blockedReason ?? null,
     agentTaskId: task?.agentTaskId ?? null,
+    origin: runOriginOf(task),
   };
+}
+
+/** 节点来源：队长 / 队长派的成员 / 池任务认领（无父且非队长） */
+function runOriginOf(task?: SquadTaskRecord): SquadRunOrigin {
+  if (!task) return "member";
+  if (task.isLeader) return "leader";
+  return task.parentId === undefined ? "pool" : "member";
 }

@@ -20,6 +20,7 @@ import {
   AgentRegistry,
   ApprovalStore,
   ReflectionStore,
+  RunRetention,
   SessionStore,
   SkillMountStore,
   SquadStore,
@@ -75,8 +76,12 @@ import {
   importMainData,
   resolveDataRoot,
   resolveReflectStoreOptions,
+  resolveRunHistoryPolicy,
+  runHistoryCutoff,
+  RUN_HISTORY_SWEEP_INTERVAL_MS,
   writeSessionLog,
 } from "@fengagent/shared";
+import type { RunHistoryPolicy } from "@fengagent/shared";
 // 注意：cordis/graph/events 携带 file:./vendor 依赖，bun 从其他 workspace 包按包名解析会失败，
 // 因此此处用相对路径直接引用（tsconfig paths 对 tsc 同样生效）。
 import { createRuntime } from "../../cordis/src/runtime.ts";
@@ -267,6 +272,10 @@ export interface CreateRuntimeAgentResult {
   squadService: SquadService | null;
   /** 审批仓（P2 负责人确认；与 squadService 同库） */
   approvalStore: ApprovalStore | null;
+  /** 运行历史清理器（P3-3：TTL + 手动清理；`enableSessionStore=false` 时仍可用，只依赖数据根） */
+  runRetention: RunRetention;
+  /** 运行历史保留策略（P3-3：环境变量解析结果） */
+  runHistoryPolicy: RunHistoryPolicy;
   /**
    * 智能体仓（P0：`/api/agents` + 派单 `{agent}` 绑定解析）。
    * 纯文件存储，初始化不依赖会话库。
@@ -633,6 +642,9 @@ export async function createRuntimeAgent(
               (skillMounts?.listForAgent(agentId) ?? [])
                 .filter((mount) => mount.enabled)
                 .map((mount) => mount.skillName),
+            // P3-3：认领成功 → 写 squad_task/squad_run 进小队运行树；租约退回 → 节点收口
+            onClaimed: (task) => squadService?.recordPoolClaim(task),
+            onRequeued: (taskId, reason) => squadService?.closePoolTask(taskId, reason),
           },
         },
         // 群服务稍后才建：用惰性下沉口，任务终态时把结果以 task_card 写回群（G2）
@@ -1021,6 +1033,14 @@ export async function createRuntimeAgent(
   }
 
   const agent = makeAgent();
+
+  // 6.9 P3-3 运行历史保留：默认保留 N 天（FENG_RUN_HISTORY_TTL_DAYS，默认 30），
+  //     启动时清一次 + 每 6 小时巡检一次（unref，不拖住进程退出）。
+  //     `FENG_RUN_HISTORY_AUTO_CLEAN=off` 只关自动巡检，手动 API 仍可用。
+  const runHistoryPolicy = resolveRunHistoryPolicy(options.env);
+  const runRetention = new RunRetention({ dataRoot: dataDir });
+  createRunHistorySweeper(runRetention, runHistoryPolicy);
+
   return {
     agent,
     makeAgent,
@@ -1032,6 +1052,8 @@ export async function createRuntimeAgent(
     agentTaskService,
     squadService,
     approvalStore,
+    runRetention,
+    runHistoryPolicy,
     agentRegistry,
     agentMcpStore,
     skillMounts,
@@ -1519,4 +1541,44 @@ export interface RollbackRequestOptions {
   markQuality?: boolean;
   /** 图上改参重放的入参改写规则（存在即隐含 step + replay） */
   toolOverrides?: ToolInputOverride[];
+}
+
+/**
+ * 运行历史自动清理巡检（P3-3）。
+ *
+ * - 启动时**先清一次**（旧数据不用等第一个 6 小时窗口）；
+ * - 之后每 {@link RUN_HISTORY_SWEEP_INTERVAL_MS} 清一次，定时器 `unref`；
+ * - `FENG_RUN_HISTORY_AUTO_CLEAN=off` 或 TTL=永久保留时不装巡检（手动 API 不受影响）。
+ *
+ * 巡检只清 `dispatch` + `session`（群消息是群自己的历史，见 `RunRetention` 文件头）。
+ *
+ * @param retention - 清理器
+ * @param policy - 保留策略
+ */
+function createRunHistorySweeper(retention: RunRetention, policy: RunHistoryPolicy): void {
+  if (!policy.autoClean || policy.keepForever) return;
+  const sweep = (): void => {
+    const cutoff = runHistoryCutoff(policy);
+    if (cutoff === null) return;
+    try {
+      const result = retention.cleanup({ before: cutoff });
+      const total =
+        result.counts.dispatch +
+        result.counts.events +
+        result.counts.session +
+        result.counts.messages;
+      if (total > 0) {
+        process.stderr.write(
+          `RunHistory: 保留 ${policy.ttlDays} 天，已清理派单 ${result.counts.dispatch} / 事件 ${result.counts.events} / 会话 ${result.counts.session} / 消息 ${result.counts.messages}\n`,
+        );
+      }
+    } catch (err) {
+      process.stderr.write(
+        `Warn: 运行历史自动清理失败（不影响服务）：${err instanceof Error ? err.message : String(err)}\n`,
+      );
+    }
+  };
+  sweep();
+  const timer = setInterval(sweep, RUN_HISTORY_SWEEP_INTERVAL_MS);
+  (timer as { unref?: () => void }).unref?.();
 }

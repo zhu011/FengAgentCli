@@ -99,6 +99,9 @@ async function main() {
       registry: runtimeResult.agentRegistry,
       ...(runtimeResult.skillMounts ? { skillMounts: runtimeResult.skillMounts } : {}),
       mcpStore: runtimeResult.agentMcpStore,
+      // P3-3：运行历史保留策略 + 手动清理入口（`/api/agents/:id/runs/cleanup`）
+      runRetention: runtimeResult.runRetention,
+      runHistoryPolicy: runtimeResult.runHistoryPolicy,
     },
   });
 }

@@ -39,7 +39,8 @@ import type { SquadService } from "./squad-service.ts";
 import { SkillService } from "./skill-service.ts";
 import { createAgentRoutes, createRunRoutes } from "./routes/agents.ts";
 import { RunIndex } from "@fengagent/agent";
-import type { AgentMcpStore, AgentRegistry, SkillMountStore } from "@fengagent/agent";
+import type { AgentMcpStore, AgentRegistry, RunRetention, SkillMountStore } from "@fengagent/agent";
+import type { RunHistoryPolicy } from "@fengagent/shared";
 import type { RuntimeInfo } from "./agent-runtimes.ts";
 import type { AgentTaskService } from "./agent-task-service.ts";
 import type { AgentGroupService } from "@fengagent/groups";
@@ -146,6 +147,10 @@ export interface ServerOptions {
     skillMounts?: SkillMountStore;
     /** MCP 配置仓（P3-2：`/api/agents/:id/mcp`）；缺省不挂该子路由 */
     mcpStore?: AgentMcpStore;
+    /** 运行历史清理器（P3-3：`/api/agents/:id/runs/cleanup`）；缺省不挂该子路由 */
+    runRetention?: RunRetention;
+    /** 运行历史保留策略（P3-3：与清理器成对提供） */
+    runHistoryPolicy?: RunHistoryPolicy;
   };
   /**
    * 小队与负责人确认（P2：`/api/squads` + `/api/approvals`）。
@@ -299,6 +304,10 @@ export function createApp(options: ServerOptions): {
         ...(listRuntimes ? { listRuntimes } : {}),
         ...(skillMounts ? { skillMounts } : {}),
         ...(options.agents.mcpStore ? { mcpStore: options.agents.mcpStore } : {}),
+        ...(options.agents.runRetention ? { runRetention: options.agents.runRetention } : {}),
+        ...(options.agents.runHistoryPolicy
+          ? { runHistoryPolicy: options.agents.runHistoryPolicy }
+          : {}),
         skillCatalog: skillService,
       }),
     );

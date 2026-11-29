@@ -11,6 +11,8 @@
  * | DELETE | `/api/agents/:id` | 归档（软删，不删目录、不删历史） |
  * | GET | `/api/agents/:id/overview` | 概览（7 天指标 + 最近 run + 最后错误） |
  * | GET | `/api/agents/:id/runs` | 运行历史（session/dispatch/group，keyset 分页） |
+ * | GET | `/api/agents/:id/runs/retention` | 保留策略（TTL 天数 / 自动清理开关 / 当前 cut-off） |
+ * | POST | `/api/agents/:id/runs/cleanup` | 手动清理（`{before?, dryRun?, kinds?}`；默认只清 dispatch+session） |
  * | GET | `/api/agents/:id/env` | 环境变量（secret 只回掩码） |
  * | PUT | `/api/agents/:id/env` | 写环境变量（secret 存 `secrets.env`，只回引用） |
  * | GET | `/api/runs/:id` | 单次运行（摘要 + 消息） |
@@ -29,13 +31,17 @@ import type {
   AgentRecord,
   AgentRegistry,
   AgentTemplate,
+  RunCleanupResult,
   RunIndex,
+  RunKind,
   RunMessage,
+  RunRetention,
   RunStatus,
   RunSummary,
   SkillMountStore,
 } from "@fengagent/agent";
 import { AgentMcpError, AgentRegistryError, toMcpServerView } from "@fengagent/agent";
+import { runHistoryCutoff, type RunHistoryPolicy } from "@fengagent/shared";
 import { McpClient } from "@fengagent/tools";
 import type { RuntimeInfo } from "../agent-runtimes.ts";
 import {
@@ -64,6 +70,10 @@ export interface AgentRouteOptions {
   skillCatalog?: AgentSkillCatalog;
   /** MCP 配置仓（P3-2：`/api/agents/:id/mcp`） */
   mcpStore?: AgentMcpStore;
+  /** 运行历史清理器（P3-3：TTL + 手动清理）；缺省不挂该子路由 */
+  runRetention?: RunRetention;
+  /** 运行历史保留策略（与清理器一起提供，前端说明文案用） */
+  runHistoryPolicy?: RunHistoryPolicy;
   now?: () => number;
 }
 
@@ -265,7 +275,7 @@ function configFromBody(body: Record<string, unknown>): Partial<AgentConfigFile>
 
 /** 创建智能体路由 */
 export function createAgentRoutes(options: AgentRouteOptions): Hono {
-  const { registry, runIndex } = options;
+  const { registry, runIndex, runRetention, runHistoryPolicy } = options;
   const now = options.now ?? Date.now;
   const runtimes = (): RuntimeInfo[] => {
     try {
@@ -597,6 +607,76 @@ export function createAgentRoutes(options: AgentRouteOptions): Hono {
     return c.json({
       runs: page.runs.map(toRunDto),
       ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+    });
+  });
+
+  // GET /:id/runs/retention — 保留策略（前端「清理」入口的说明文案）
+  app.get("/:id/runs/retention", (c) => {
+    const agent = registry.get(c.req.param("id"));
+    if (!agent) {
+      return c.json({ error: { message: "智能体不存在", code: "agent_not_found" } }, 404);
+    }
+    if (!runRetention || !runHistoryPolicy) {
+      return c.json(
+        { error: { message: "运行历史清理未装配", code: "run_retention_unavailable" } },
+        503,
+      );
+    }
+    return c.json(retentionView(runHistoryPolicy, now()));
+  });
+
+  // POST /:id/runs/cleanup — 手动清理（dryRun 先看会删多少，再真删）
+  app.post("/:id/runs/cleanup", async (c) => {
+    const agent = registry.get(c.req.param("id"));
+    if (!agent) {
+      return c.json({ error: { message: "智能体不存在", code: "agent_not_found" } }, 404);
+    }
+    if (!runRetention || !runHistoryPolicy) {
+      return c.json(
+        { error: { message: "运行历史清理未装配", code: "run_retention_unavailable" } },
+        503,
+      );
+    }
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const at = now();
+    const explicit = parseBefore(body.before);
+    const policyCutoff = runHistoryCutoff(runHistoryPolicy, at);
+    const before = explicit ?? policyCutoff;
+    if (before === null || before === undefined) {
+      return c.json(
+        {
+          error: {
+            message: `运行历史已设为永久保留（FENG_RUN_HISTORY_TTL_DAYS=0），手动清理需显式传 before`,
+            code: "ttl_disabled",
+          },
+        },
+        400,
+      );
+    }
+    if (before > at) {
+      return c.json(
+        { error: { message: "before 不能晚于当前时间", code: "bad_request" } },
+        400,
+      );
+    }
+    const kinds = parseCleanupKinds(body.kinds);
+    if (kinds === undefined) {
+      return c.json(
+        { error: { message: "kinds 只能是 dispatch / session / group 的组合", code: "bad_request" } },
+        400,
+      );
+    }
+    const result = runRetention.cleanup({
+      agentId: agent.id,
+      runtime: agent.runtime,
+      before,
+      dryRun: body.dryRun === true,
+      ...(kinds === null ? {} : { kinds }),
+    });
+    return c.json({
+      ok: true,
+      ...retentionView(runHistoryPolicy, at),
+      ...serializeCleanup(result),
     });
   });
 
@@ -1146,6 +1226,63 @@ function parseTime(raw: string | undefined): number | undefined {
   if (Number.isFinite(num)) return num;
   const parsed = Date.parse(raw);
   return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/** 清理入参里的 `before`（数字毫秒 / ISO 字符串） */
+function parseBefore(raw: unknown): number | undefined {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : undefined;
+  if (typeof raw === "string") return parseTime(raw);
+  return undefined;
+}
+
+/** 清理入参里的 `kinds`：缺省 null；非法返回 undefined 由调用方给 400 */
+function parseCleanupKinds(raw: unknown): RunKind[] | null | undefined {
+  if (raw === undefined) return null;
+  if (!Array.isArray(raw)) return undefined;
+  const allowed: RunKind[] = ["dispatch", "session", "group"];
+  const values = raw
+    .map((item) => String(item).trim())
+    .filter((item): item is RunKind => (allowed as string[]).includes(item));
+  if (values.length !== raw.length || values.length === 0) return undefined;
+  return values;
+}
+
+/** 保留策略视图（GET retention / 清理响应共用） */
+function retentionView(
+  policy: RunHistoryPolicy,
+  at: number,
+): {
+  ttlDays: number;
+  keepForever: boolean;
+  autoClean: boolean;
+  cutoff: string | null;
+  serverNow: string;
+} {
+  const cutoff = runHistoryCutoff(policy, at);
+  return {
+    ttlDays: policy.ttlDays,
+    keepForever: policy.keepForever,
+    autoClean: policy.autoClean,
+    cutoff: cutoff === null ? null : new Date(cutoff).toISOString(),
+    serverNow: new Date(at).toISOString(),
+  };
+}
+
+/** 清理结果序列化（时间戳转 ISO） */
+function serializeCleanup(result: RunCleanupResult): {
+  cutoff: string;
+  dryRun: boolean;
+  kinds: RunKind[];
+  counts: RunCleanupResult["counts"];
+  skipped: RunCleanupResult["skipped"];
+} {
+  return {
+    cutoff: new Date(result.cutoff).toISOString(),
+    dryRun: result.dryRun,
+    kinds: result.kinds,
+    counts: result.counts,
+    skipped: result.skipped,
+  };
 }
 
 /** `{KEY: string}` 校验 */

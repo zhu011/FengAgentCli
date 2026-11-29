@@ -60,6 +60,16 @@
 `prompt-overlay.md`（验证闸采纳后写回的唯一落点）、`experiments/`、`experiments.jsonl`
 （实验台账，拒绝也留痕）。详见 `docs/EVALUATION.md` 第 4 节；日常操作见 `docs/RSI-USAGE.md`。
 
+## 运行历史保留（P3-3）
+
+| 环境变量 | 默认值 | 说明 |
+|----------|--------|------|
+| `FENG_RUN_HISTORY_TTL_DAYS` | `30` | 智能体运行历史保留天数；`0` / `off` / `forever` = 永久保留 |
+| `FENG_RUN_HISTORY_AUTO_CLEAN` | `on` | 自动清理巡检开关（启动一次 + 每 6 小时）；`off` 只保留手动清理 API |
+
+清理口径：默认只清**终态派单 + 非 running 会话**，群消息需显式 `kinds:["group"]` 才清。
+手动入口 `POST /api/agents/:id/runs/cleanup`（`dryRun` 可预演），契约见 `docs/RUN-HISTORY.md`。
+
 ## 服务配置
 
 | 环境变量 | 配置键 | 默认值 | 说明 |

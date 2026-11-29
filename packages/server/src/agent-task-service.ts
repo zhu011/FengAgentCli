@@ -88,6 +88,18 @@ export interface TaskPoolScope {
   hasAgentMember?(squadId: string, agentId: string): boolean;
   /** 该 agent 启用中的技能名（roster skill 标签过滤；可选） */
   skillsFor?(agentId: string): string[];
+  /**
+   * 认领成功后的旁路通知（P3-3：池任务进小队运行树）。
+   *
+   * 在原子认领之后、`startDispatch` 之前调用；实现方抛错只 warn，
+   * 不影响认领结果（认领已经落库，运行树缺节点不该让调用方看到 500）。
+   */
+  onClaimed?(task: AgentTaskRecord): void;
+  /**
+   * 租约过期退回池子后的旁路通知（P3-3）：把运行树节点收成 cancelled。
+   * 同样只 warn，不中断回收。
+   */
+  onRequeued?(taskId: string, reason: string): void;
 }
 
 /** 认领相关的服务选项 */
@@ -623,6 +635,18 @@ export class AgentTaskService {
     this.emit(id, { type: "event", event: toEventDto(claimed.event) });
     this.emit(id, { type: "status", task: toTaskDto(claimed.task) });
 
+    // ④b P3-3：池任务进小队运行树（旁路通知；失败不影响认领结果）
+    try {
+      this.poolScope?.onClaimed?.(claimed.task);
+    } catch (err) {
+      log.warn(
+        "pool",
+        `任务 ${id} 运行树登记失败（认领不受影响）: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+
     // ⑤ 认领即派发（不阻塞 HTTP；进度照旧走 SSE）
     this.startDispatch(id);
     const latest = this.store.get(id) ?? claimed.task;
@@ -648,6 +672,17 @@ export class AgentTaskService {
       log.warn("pool", `任务 ${item.task.id} 租约过期，已退回任务池`);
       this.emit(item.task.id, { type: "event", event: toEventDto(item.event) });
       this.emit(item.task.id, { type: "status", task: toTaskDto(item.task) });
+      // P3-3：运行树里那一轮没人执行，节点收口成 cancelled（旁路，失败只 warn）
+      try {
+        this.poolScope?.onRequeued?.(item.task.id, "租约过期，已退回任务池");
+      } catch (err) {
+        log.warn(
+          "pool",
+          `任务 ${item.task.id} 退回后运行树收口失败: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
     }
     return requeued.map((item) => item.task.id);
   }

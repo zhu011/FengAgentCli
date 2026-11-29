@@ -429,6 +429,18 @@ env_refs: [GITHUB_TOKEN]    # 只存变量名，值在 config.json / secrets.env
 
 **排序与分页**：一律 `(started_at DESC, id DESC)` keyset，不用 offset。
 
+**保留期与清理（P3-3）**：owner 拍板「默认保留 N 天（可配）+ 手动清理开关」，落成：
+
+| 项 | 口径 |
+|---|---|
+| 默认保留 | **30 天**（`FENG_RUN_HISTORY_TTL_DAYS`，`0`/`off`/`forever` = 永久保留） |
+| 自动清理 | 服务启动清一次 + 每 6 小时巡检；`FENG_RUN_HISTORY_AUTO_CLEAN=off` 只关自动巡检 |
+| 手动清理 | `GET /api/agents/:id/runs/retention`（策略）+ `POST /api/agents/:id/runs/cleanup`（`{before?, dryRun?, kinds?}`） |
+| 清理范围 | 默认 `dispatch`（终态派单 + 事件）+ `session`（非 running 会话 + 消息）；`group` 需显式 `kinds:["group"]` —— 群消息是群共同历史，删了会给别的成员留断档 |
+| 安全边界 | 只删终态、只删早于 cut-off 的；`dryRun` 只数不删；缺表/缺列降级为 0，不拖挂服务 |
+
+契约与前端字段见 `docs/RUN-HISTORY.md`。
+
 #### 5.1.5 配置：指令、Skill、MCP、外部平台
 
 | 配置 | 载体 | API | 生效方式 |
@@ -802,10 +814,36 @@ WHERE id = ?
 
 **边界（本期不做）**
 
-- 池任务**不写 `squad_task` / `squad_run`**：小队运行树仍只显示队长/auto 派发的任务；
-  池任务的执行记录走 `agent_tasks` + 自己的事件流/SSE（进运行树留到「团队并行」那块）；
 - 池任务 retry 回到池子（`created` + 清认领人），不自动派发；
 - 池任务没有优先级排序（`squad_task.priority` 是 auto 模式专用），先进先出。
+
+#### 5.4.6 P3-3 池任务进运行树（已实现）
+
+原先「池任务不写 `squad_task` / `squad_run`」的边界在 P3-3 拆掉：池任务认领成功后
+**也进小队运行树**，运行树因此是「谁在这个小队里干了什么」的完整视图，而不是只看队长派活。
+
+**写入时机**
+
+| 时机 | 动作 |
+|---|---|
+| 认领成功（原子 UPDATE 之后、派发之前） | 建 `squad_task`（`is_leader=0`、无 `parent_id`）+ `squad_run`（根节点）；`agentTaskId` 指回执行任务 |
+| 执行终态 | 复用既有 `track()`：任务/run 状态收口（`completed` / `failed` / `cancelled`） |
+| 租约过期退回池子 | 节点收成 `cancelled`（`error` 写退回原因）；迟到的执行终态不会覆盖 |
+
+**接线方式**：`TaskPoolScope` 增加两个**旁路**回调 `onClaimed` / `onRequeued`，由
+`create-runtime-agent` 接到 `SquadService.recordPoolClaim` / `closePoolTask`。
+旁路失败只 warn —— 认领已经原子完成，运行树缺节点不该把 200 变 500。
+
+**只对带 `poolScope` 的池任务生效**：全局池没有归属小队，不进任何运行树。
+
+**接口增量**：`GET /api/squads/:id/runs` 的节点加 `origin: "leader" | "member" | "pool"`
+（`pool` = 根节点且非队长）。前端可据此区分「队长派的活」和「池里捡的活」。
+
+#### 5.4.7 P3-3 团队并行（方案，本期不实现）
+
+当前队长派活已非阻塞（`dispatch_task` 建完即返回、成员终态唤醒队长），但还不是
+「一次 fan-out 多个成员 + 汇合」。完整形态的增补面（fan-out 协议、结果汇合、记录治理、
+失败语义、并发上限、UI）单独写在 `docs/TEAM-PARALLEL.md`，评审后再定实现范围。
 
 ---
 
@@ -894,13 +932,16 @@ WHERE id = ?
 
 ### P3 —— 团队并行、记录治理、MCP 与外部集成（1 个迭代）
 
-**范围**：§5.4.4 治理（审计、可选收紧）；§5.1.5 MCP + 外部平台集成；agent 复制；导出。
+**范围**：§5.4.4 治理（审计、可选收紧）；§5.1.5 MCP + 外部平台集成；§5.4.5 任务池；
+§5.4.6 池任务进运行树 + 运行历史保留；§5.4.7 团队并行**方案**（实现另排）；agent 复制；导出。
 
 **验收**：
 1. 读他人 run 有审计记录；
 2. secret 在任何读接口都不出现明文（含 SSE 帧）；
 3. agent 能挂 MCP server 并在 ACP 会话中生效（以 `context7` 或本地 echo server 验）；
-4. 归档 agent 的历史仍可查、不可派单。
+4. 归档 agent 的历史仍可查、不可派单；
+5. 池任务认领后在 `GET /api/squads/:id/runs` 出现 `origin=pool` 的节点，终态/退回都能收口；
+6. 运行历史按 TTL 清理可预演（`dryRun`）可真删，`FENG_RUN_HISTORY_TTL_DAYS=0` 时只留手动清理。
 
 ### 阶段依赖
 

@@ -255,6 +255,15 @@ export type {
   ListRunsOptions,
 } from "./run-index.ts";
 
+// 运行历史保留 / 清理（P3-3：TTL + 手动清理）
+export { RunRetention, normalizeKinds, DEFAULT_CLEANUP_KINDS } from "./run-retention.ts";
+export type {
+  RunCleanupCounts,
+  RunCleanupInput,
+  RunCleanupResult,
+  RunRetentionOptions,
+} from "./run-retention.ts";
+
 // 子 Agent 派遣
 export { createSubagentRunner } from "./subagent-runner.ts";
 export type { SubagentRunnerOptions } from "./subagent-runner.ts";
