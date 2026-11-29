@@ -116,13 +116,16 @@ export interface AcpClientLike {
 export class ClientRuntimeDriver implements RuntimeDriver {
   private readonly client: AcpClientLike;
   private readonly cwd: string;
+  /** MCP server 载荷（ACP `session/new` / `session/resume` 原样带给目标） */
+  private readonly mcpServers: unknown[];
   private handshake: AcpHandshake | null = null;
   private sessionId: string | undefined;
   private closed = false;
 
-  constructor(client: AcpClientLike, cwd: string) {
+  constructor(client: AcpClientLike, cwd: string, mcpServers: unknown[] = []) {
     this.client = client;
     this.cwd = cwd;
+    this.mcpServers = mcpServers;
   }
 
   get unavailable(): boolean {
@@ -153,17 +156,21 @@ export class ClientRuntimeDriver implements RuntimeDriver {
       (this.handshake?.capabilities.resume ?? false);
     if (canResume) {
       try {
-        const sessionId = await this.client.resumeSession(previousSessionId, this.cwd);
+        const sessionId = await this.client.resumeSession(
+          previousSessionId,
+          this.cwd,
+          this.mcpServers,
+        );
         this.sessionId = sessionId;
         return { sessionId, mode: "resume" };
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
-        const sessionId = await this.client.newSession(this.cwd);
+        const sessionId = await this.client.newSession(this.cwd, this.mcpServers);
         this.sessionId = sessionId;
         return { sessionId, mode: "new", fallbackReason: reason.slice(0, 200) };
       }
     }
-    const sessionId = await this.client.newSession(this.cwd);
+    const sessionId = await this.client.newSession(this.cwd, this.mcpServers);
     this.sessionId = sessionId;
     return { sessionId, mode: "new" };
   }
@@ -202,6 +209,14 @@ export interface CreateRuntimeDriverOptions {
   env?: Record<string, string>;
   /** 额外启动参数（注册表条目里的 args；ACP 缺省 `["acp"]`） */
   extraArgs?: string[];
+  /**
+   * MCP 注入载荷（P3-2）：`acpServers` 走 `session/new`，
+   * `claudeConfig` 走 `--mcp-config`。空/缺省 = 不注入。
+   */
+  mcp?: {
+    acpServers?: unknown[];
+    claudeConfig?: Record<string, unknown> | null;
+  };
   onLog?: (level: "debug" | "info" | "warn" | "error", message: string) => void;
 }
 
@@ -224,6 +239,7 @@ export function createRuntimeDriver(
       cwd: options.cwd,
       ...(options.extraArgs && options.extraArgs.length > 0 ? { args: options.extraArgs } : {}),
       ...(options.env ? { env: options.env } : {}),
+      ...(options.mcp?.claudeConfig ? { mcpConfig: options.mcp.claudeConfig } : {}),
       requestTimeoutMs: options.requestTimeoutMs,
       promptTimeoutMs: options.promptTimeoutMs,
       ...(options.onLog ? { onLog: options.onLog } : {}),
@@ -239,5 +255,9 @@ export function createRuntimeDriver(
     promptTimeoutMs: options.promptTimeoutMs,
     ...(options.onLog ? { onLog: options.onLog } : {}),
   };
-  return new ClientRuntimeDriver(new AcpClient(acpOptions), options.cwd);
+  return new ClientRuntimeDriver(
+    new AcpClient(acpOptions),
+    options.cwd,
+    options.mcp?.acpServers ?? [],
+  );
 }

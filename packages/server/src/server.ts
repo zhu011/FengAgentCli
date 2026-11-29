@@ -39,7 +39,7 @@ import type { SquadService } from "./squad-service.ts";
 import { SkillService } from "./skill-service.ts";
 import { createAgentRoutes, createRunRoutes } from "./routes/agents.ts";
 import { RunIndex } from "@fengagent/agent";
-import type { AgentRegistry, SkillMountStore } from "@fengagent/agent";
+import type { AgentMcpStore, AgentRegistry, SkillMountStore } from "@fengagent/agent";
 import type { RuntimeInfo } from "./agent-runtimes.ts";
 import type { AgentTaskService } from "./agent-task-service.ts";
 import type { AgentGroupService } from "@fengagent/groups";
@@ -144,6 +144,8 @@ export interface ServerOptions {
     listRuntimes?: () => RuntimeInfo[];
     /** 技能挂载层（P1）；缺省沿用 `skills.mounts` */
     skillMounts?: SkillMountStore;
+    /** MCP 配置仓（P3-2：`/api/agents/:id/mcp`）；缺省不挂该子路由 */
+    mcpStore?: AgentMcpStore;
   };
   /**
    * 小队与负责人确认（P2：`/api/squads` + `/api/approvals`）。
@@ -296,6 +298,7 @@ export function createApp(options: ServerOptions): {
         runIndex,
         ...(listRuntimes ? { listRuntimes } : {}),
         ...(skillMounts ? { skillMounts } : {}),
+        ...(options.agents.mcpStore ? { mcpStore: options.agents.mcpStore } : {}),
         skillCatalog: skillService,
       }),
     );

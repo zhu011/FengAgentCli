@@ -65,6 +65,11 @@ export interface ClaudeStreamJsonClientOptions {
   cwd?: string;
   /** 追加/覆盖的环境变量（白名单之外的仅此来源） */
   env?: Record<string, string | undefined>;
+  /**
+   * MCP 配置（P3-2）：有值时每轮追加 `--mcp-config <json>`，
+   * 形状与 Claude Code 的 `mcpServers` 一致。
+   */
+  mcpConfig?: Record<string, unknown>;
   /** 握手（`--version` 探测）超时（毫秒，默认 30000） */
   requestTimeoutMs?: number;
   /** prompt 超时（毫秒，默认 600000，与 AcpClient 对齐） */
@@ -93,6 +98,7 @@ export class ClaudeStreamJsonClient {
   private readonly baseArgs: string[];
   private readonly cwd: string | undefined;
   private readonly env: Record<string, string | undefined>;
+  private readonly mcpConfig: Record<string, unknown> | undefined;
   private readonly requestTimeoutMs: number;
   private readonly promptTimeoutMs: number;
   private readonly onLog: ClaudeClientLog;
@@ -108,6 +114,7 @@ export class ClaudeStreamJsonClient {
     this.baseArgs = options.args ?? ["-p", "--output-format", "stream-json", "--verbose"];
     this.cwd = options.cwd;
     this.env = options.env ?? {};
+    this.mcpConfig = options.mcpConfig;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
     this.promptTimeoutMs = options.promptTimeoutMs ?? 600_000;
     this.onLog = options.onLog ?? (() => {});
@@ -185,6 +192,10 @@ export class ClaudeStreamJsonClient {
     }) ?? "deny";
 
     const args = [...this.baseArgs];
+    // P3-2：agent 级 MCP 配置 → Claude 原生 `--mcp-config`（JSON 直接内联，避免落盘）
+    if (this.mcpConfig !== undefined) {
+      args.push("--mcp-config", JSON.stringify(this.mcpConfig));
+    }
     if (decision === "allow") {
       args.push("--dangerously-skip-permissions");
     } else {

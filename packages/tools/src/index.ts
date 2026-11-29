@@ -100,6 +100,7 @@ export {
   adaptMcpTool,
   adaptMcpTools,
   loadMcpConfig,
+  fromAcpMcpServers,
   mcpToolName,
   sanitize,
   StdioServerConfigSchema,

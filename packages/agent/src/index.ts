@@ -174,6 +174,32 @@ export type {
 export { buildAgentContext, renderDispatchPrompt } from "./agent-context.ts";
 export type { AgentContext, BuildAgentContextInput, ResolvedSkill } from "./agent-context.ts";
 
+// 智能体级 MCP 配置（P3-2：mcp.json 仓 + 派单注入计划）
+export {
+  AgentMcpStore,
+  AgentMcpError,
+  MCP_SERVER_NAME_PATTERN,
+  MCP_SECRET_MASK,
+  normalizeMcpServerConfig,
+  mergeMcpServerConfig,
+  toMcpServerView,
+} from "./mcp-store.ts";
+export type {
+  AgentMcpServerConfig,
+  AgentMcpServerEntry,
+  AgentMcpServerView,
+  AgentMcpErrorCode,
+  AgentMcpStoreOptions,
+  McpStdioServerConfig,
+  McpSseServerConfig,
+} from "./mcp-store.ts";
+export {
+  planMcpInjection,
+  assignMcpAliases,
+  sanitizeMcpName,
+} from "./mcp-injection.ts";
+export type { McpInjectionPlan, McpInjectionServer } from "./mcp-injection.ts";
+
 // 小队与队长（P2：实体仓 / briefing / 负责人确认）
 export { SquadStore, SquadStoreError } from "./squad-store.ts";
 export type {

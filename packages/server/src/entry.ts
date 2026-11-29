@@ -98,6 +98,7 @@ async function main() {
     agents: {
       registry: runtimeResult.agentRegistry,
       ...(runtimeResult.skillMounts ? { skillMounts: runtimeResult.skillMounts } : {}),
+      mcpStore: runtimeResult.agentMcpStore,
     },
   });
 }

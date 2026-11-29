@@ -25,6 +25,7 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   AgentConfigFile,
+  AgentMcpStore,
   AgentRecord,
   AgentRegistry,
   AgentTemplate,
@@ -34,7 +35,8 @@ import type {
   RunSummary,
   SkillMountStore,
 } from "@fengagent/agent";
-import { AgentRegistryError } from "@fengagent/agent";
+import { AgentMcpError, AgentRegistryError, toMcpServerView } from "@fengagent/agent";
+import { McpClient } from "@fengagent/tools";
 import type { RuntimeInfo } from "../agent-runtimes.ts";
 import {
   AgentRuntimeBindingError,
@@ -60,6 +62,8 @@ export interface AgentRouteOptions {
    * 只依赖这两个方法，避免 agent 路由反向依赖 server 的完整服务类型。
    */
   skillCatalog?: AgentSkillCatalog;
+  /** MCP 配置仓（P3-2：`/api/agents/:id/mcp`） */
+  mcpStore?: AgentMcpStore;
   now?: () => number;
 }
 
@@ -154,6 +158,9 @@ function toRunDto(run: RunSummary): AgentRunDto {
 /** 错误 → HTTP 契约 */
 function fail(c: Context, err: unknown) {
   if (err instanceof AgentRegistryError) {
+    return c.json(err.toPayload(), err.status);
+  }
+  if (err instanceof AgentMcpError) {
     return c.json(err.toPayload(), err.status);
   }
   if (err instanceof AgentRuntimeBindingError) {
@@ -882,6 +889,177 @@ export function createAgentRoutes(options: AgentRouteOptions): Hono {
       }
       syncConfigSkills(agentId);
       return c.json(skillEntries(agentId));
+    });
+  }
+
+  // ── P3-2：MCP server 配置（定义在 agents/<id>/mcp.json，config.mcp 是启用名单）──
+  const mcpStore = options.mcpStore;
+
+  if (mcpStore) {
+    /** 启用中的 server 名 → `config.mcp`（双写兼容视图，与 config.skills 同构） */
+    const syncConfigMcp = (agentId: string): void => {
+      const agent = registry.get(agentId);
+      if (!agent) return;
+      const names = mcpStore
+        .list(agentId)
+        .filter((entry) => entry.config.enabled)
+        .map((entry) => entry.name);
+      const current = agent.config.mcp;
+      if (current.length === names.length && current.every((name, i) => name === names[i])) {
+        return;
+      }
+      registry.update(agentId, { config: { ...agent.config, mcp: names } });
+    };
+
+    /** 列表视图（敏感值只回 key；mounted 来自 config.mcp 兼容视图） */
+    const mcpViews = (agentId: string) => {
+      const mounted = registry.get(agentId)?.config.mcp ?? [];
+      return mcpStore.list(agentId).map((entry) => toMcpServerView(entry, mounted));
+    };
+
+    /** agent 存在性校验 */
+    const requireAgent = (c: Context, agentId: string): Response | null => {
+      if (!registry.get(agentId)) {
+        return c.json({ error: { message: "智能体不存在", code: "agent_not_found" } }, 404);
+      }
+      return null;
+    };
+
+    // GET /:id/mcp — MCP server 列表（含启用状态 / 挂载状态 / 敏感 key）
+    app.get("/:id/mcp", (c) => {
+      const agentId = c.req.param("id");
+      const blocked = requireAgent(c, agentId);
+      if (blocked) return blocked;
+      c.header("Cache-Control", "no-cache");
+      return c.json(mcpViews(agentId));
+    });
+
+    // POST /:id/mcp — 新增一个 server（重名 409）
+    app.post("/:id/mcp", async (c) => {
+      const agentId = c.req.param("id");
+      const blocked = requireAgent(c, agentId);
+      if (blocked) return blocked;
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (name === "") {
+        return c.json({ error: { message: "name 必填", code: "bad_request" } }, 400);
+      }
+      // 支持 `{name, config:{...}}` 与 `{name, type, command, ...}` 两种写法
+      const config =
+        body.config !== undefined
+          ? body.config
+          : Object.fromEntries(
+              Object.entries(body).filter(([key]) => key !== "name" && key !== "config"),
+            );
+      try {
+        mcpStore.add(agentId, name, config);
+        syncConfigMcp(agentId);
+      } catch (err) {
+        return fail(c, err);
+      }
+      return c.json(mcpViews(agentId), 201);
+    });
+
+    // PUT /:id/mcp — 全量替换（粘贴/导入配置用）
+    app.put("/:id/mcp", async (c) => {
+      const agentId = c.req.param("id");
+      const blocked = requireAgent(c, agentId);
+      if (blocked) return blocked;
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const raw = body.servers ?? body;
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+        return c.json(
+          { error: { message: "servers 必须是 {name: config} 对象", code: "bad_request" } },
+          400,
+        );
+      }
+      try {
+        mcpStore.replace(agentId, raw as Record<string, unknown>);
+        syncConfigMcp(agentId);
+      } catch (err) {
+        return fail(c, err);
+      }
+      return c.json(mcpViews(agentId));
+    });
+
+    // PATCH /:id/mcp/:name — 改配置 / 启停（`****` 表示沿用旧敏感值）
+    app.patch("/:id/mcp/:name", async (c) => {
+      const agentId = c.req.param("id");
+      const name = c.req.param("name");
+      const blocked = requireAgent(c, agentId);
+      if (blocked) return blocked;
+      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      try {
+        const updated = mcpStore.patch(agentId, name, body);
+        if (!updated) {
+          return c.json(
+            { error: { message: `未找到 MCP server: ${name}`, code: "not_found" } },
+            404,
+          );
+        }
+        syncConfigMcp(agentId);
+      } catch (err) {
+        return fail(c, err);
+      }
+      return c.json(mcpViews(agentId));
+    });
+
+    // DELETE /:id/mcp/:name — 删除定义并摘掉启用名单
+    app.delete("/:id/mcp/:name", (c) => {
+      const agentId = c.req.param("id");
+      const name = c.req.param("name");
+      const blocked = requireAgent(c, agentId);
+      if (blocked) return blocked;
+      const removed = mcpStore.remove(agentId, name);
+      if (!removed) {
+        return c.json(
+          { error: { message: `未找到 MCP server: ${name}`, code: "not_found" } },
+          404,
+        );
+      }
+      syncConfigMcp(agentId);
+      return c.json(mcpViews(agentId));
+    });
+
+    // POST /:id/mcp/:name/probe — 真连一次（状态灯 / KG 的「测试连接」）
+    app.post("/:id/mcp/:name/probe", async (c) => {
+      const agentId = c.req.param("id");
+      const name = c.req.param("name");
+      const blocked = requireAgent(c, agentId);
+      if (blocked) return blocked;
+      const entry = mcpStore.get(agentId, name);
+      if (!entry) {
+        return c.json(
+          { error: { message: `未找到 MCP server: ${name}`, code: "not_found" } },
+          404,
+        );
+      }
+      const timeout = entry.config.timeout ?? 15_000;
+      const client = new McpClient();
+      try {
+        const connection = await client.connect(name, {
+          ...entry.config,
+          enabled: true,
+          timeout,
+        });
+        if (connection.status !== "connected") {
+          return c.json({
+            name,
+            status: "error",
+            toolCount: 0,
+            tools: [],
+            error: connection.error ?? "连接失败",
+          });
+        }
+        return c.json({
+          name,
+          status: "connected",
+          toolCount: connection.tools.length,
+          tools: connection.tools.map((tool) => tool.name),
+        });
+      } finally {
+        await client.disconnectAll();
+      }
     });
   }
 

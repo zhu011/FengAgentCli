@@ -137,6 +137,22 @@ export interface AcpStdioOptions {
    * `session/prompt` 一定能命中同一个会话记录。
    */
   resumeAgent?: (workdir: string, sessionId: string) => { agent: Agent; session: Session };
+  /**
+   * P3-2：会话级 MCP 注入。
+   *
+   * 宿主在 `session/new` / `session/resume` 带来 `mcpServers` 时，由服务装配方
+   * 把它们接到**该会话的 Agent** 工具表上。注入失败只记 warning、不拒绝建会话
+   * （MCP 是增强，不是握手的前置条件）；会话结束时 `dispose` 断开连接。
+   */
+  sessionMcp?: {
+    register(input: {
+      sessionId: string;
+      workdir: string;
+      agent: Agent;
+      mcpServers: unknown[];
+    }): Promise<{ servers: string[]; tools: number; warnings: string[] }>;
+    dispose(sessionId: string): Promise<void> | void;
+  };
   /** 运行时配置（仅用于 `usage_update` 的上下文窗口大小，可选） */
   config?: Pick<Config, "contextWindow">;
   /** `initialize` 响应里回给宿主的 agentInfo */
@@ -590,23 +606,13 @@ export function startAcpStdioServer(options: AcpStdioOptions): AcpStdioConnectio
     return record;
   }
 
-  function createSession(params: Record<string, unknown>): { sessionId: string } {
+  async function createSession(params: Record<string, unknown>): Promise<{ sessionId: string }> {
     const rawCwd = typeof params.cwd === "string" ? params.cwd : "";
     // 宽容处理：dsh-acp 要求绝对路径，但守护进程若给了相对路径，与其失败不如
     // 相对本进程解析后继续（能握手、能对话优先级更高），并留痕到 stderr。
     const workdir = rawCwd ? resolve(rawCwd) : process.cwd();
     if (rawCwd && !isAbsolute(rawCwd)) {
       log("warn", `session/new 的 cwd 不是绝对路径（${rawCwd}），已解析为 ${workdir}`);
-    }
-
-    const mcpServers = params.mcpServers;
-    if (Array.isArray(mcpServers) && mcpServers.length > 0) {
-      // dsh-acp 对非空 mcpServers 直接拒绝；这里改为接受但忽略并留痕，
-      // 因为拒绝会让整个会话建立失败，而「握手成功 + 纯内置工具」明显更好。
-      log(
-        "warn",
-        `session/new 携带 ${mcpServers.length} 个 mcpServers，当前 ACP 桥未接入 MCP，已忽略`,
-      );
     }
 
     const entry = options.createSessionEntry
@@ -617,8 +623,44 @@ export function startAcpStdioServer(options: AcpStdioOptions): AcpStdioConnectio
         })();
     const record: SessionRecord = { agent: entry.agent, session: entry.session };
     sessions.set(entry.session.id, record);
+    // P3-2：宿主带来的 MCP server 配置 → 该会话 Agent 的工具表（失败只降级）
+    await applySessionMcp(entry.session.id, workdir, entry.agent, params.mcpServers);
     log("info", `session/new sessionId=${entry.session.id} cwd=${workdir}`);
     return { sessionId: entry.session.id };
+  }
+
+  /**
+   * 会话级 MCP 注入（P3-2）：未装配 / 未携带 / 注入失败都只是「没有 MCP 工具」，
+   * 绝不让 `session/new` 失败 —— 拒绝会让宿主整条派单挂掉。
+   */
+  async function applySessionMcp(
+    sessionId: string,
+    workdir: string,
+    agent: Agent,
+    mcpServers: unknown,
+  ): Promise<void> {
+    if (!options.sessionMcp) {
+      if (Array.isArray(mcpServers) && mcpServers.length > 0) {
+        log("warn", `session/new 携带 ${mcpServers.length} 个 mcpServers，但本进程未装配 MCP 注入，已忽略`);
+      }
+      return;
+    }
+    if (!Array.isArray(mcpServers) || mcpServers.length === 0) return;
+    try {
+      const result = await options.sessionMcp.register({ sessionId, workdir, agent, mcpServers });
+      log(
+        "info",
+        `session ${sessionId}: MCP 注入 ${result.tools} 个工具（${result.servers.join(", ") || "无"}）`,
+      );
+      for (const warning of result.warnings) {
+        log("warn", `session ${sessionId}: MCP 降级：${warning}`);
+      }
+    } catch (err) {
+      log(
+        "warn",
+        `session ${sessionId}: MCP 注入失败（已降级，不影响会话）：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /** 解析宿主给的 cwd（与 `session/new` 同一套宽容规则） */
@@ -666,13 +708,15 @@ export function startAcpStdioServer(options: AcpStdioOptions): AcpStdioConnectio
    * @param params - 宿主请求参数（`sessionId` 必填）
    * @returns 会话记录
    */
-  function resumeSession(params: Record<string, unknown>): SessionRecord {
+  async function resumeSession(params: Record<string, unknown>): Promise<SessionRecord> {
     const sessionId = params.sessionId;
     if (typeof sessionId !== "string" || sessionId.length === 0) {
       throw invalidParams("sessionId must be a non-empty string");
     }
     const workdir = resolveWorkdir(params);
     const record = registerSession(sessionId, workdir);
+    // 续聊也可能带新的 MCP 配置（宿主每次 session/resume 都会带全参）
+    await applySessionMcp(record.session.id, workdir, record.agent, params.mcpServers);
     log(
       "info",
       `session/resume sessionId=${record.session.id} cwd=${workdir} messages=${record.session.messages.length}`,
@@ -878,7 +922,7 @@ export function startAcpStdioServer(options: AcpStdioOptions): AcpStdioConnectio
         return createSession(args);
 
       case "session/resume": {
-        const record = resumeSession(args);
+        const record = await resumeSession(args);
         return { sessionId: record.session.id };
       }
 
@@ -886,7 +930,7 @@ export function startAcpStdioServer(options: AcpStdioOptions): AcpStdioConnectio
         // ACP `load_session`：恢复语义与 resume 相同（差异只在 spec 要求
         // `session/load` 回放历史；本桥的续聊入口是 resume，这里保底成功，
         // 避免宿主换用 load 时再撞一次 -32601）。
-        resumeSession(args);
+        await resumeSession(args);
         return {};
       }
 
@@ -1007,6 +1051,12 @@ export function startAcpStdioServer(options: AcpStdioOptions): AcpStdioConnectio
       if (inflight) {
         inflight.cancelled = true;
         settlePrompt(record, "cancelled");
+      }
+      // P3-2：断开会话级 MCP 连接（幂等；失败只记日志）
+      try {
+        void options.sessionMcp?.dispose(record.session.id);
+      } catch (err) {
+        log("warn", `session ${record.session.id}: MCP 清理失败: ${String(err)}`);
       }
     }
     sessions.clear();

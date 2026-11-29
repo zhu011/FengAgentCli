@@ -35,6 +35,7 @@ import {
   AgentTaskStore,
   createRuntimeDriver,
   isTerminalTaskStatus,
+  planMcpInjection,
 } from "@fengagent/agent";
 import type {
   AgentRegistry,
@@ -44,6 +45,8 @@ import type {
   AgentTaskStatus,
   AcpPermissionRequest,
   GroupMessageKind,
+  McpInjectionPlan,
+  McpInjectionServer,
   RuntimeDriver,
 } from "@fengagent/agent";
 import type { OperationLedger } from "@fengagent/core";
@@ -276,6 +279,13 @@ export interface AgentTaskServiceOptions {
   recoverOnStart?: boolean;
   /** P3-1：任务池认领（过滤上下文 / 租约时长 / 回收间隔） */
   pool?: TaskPoolOptions;
+  /**
+   * P3-2：按智能体取启用中的 MCP server 配置（派单时按目标协议注入）。
+   *
+   * 只在 `{agent}` 派单时调用；读失败 / 目标协议不支持都只记 `task/mcp` 警告，
+   * 绝不把 MCP 变成派单失败的新原因。
+   */
+  mcpServersFor?: (agentId: string) => Record<string, McpInjectionServer>;
   now?: () => number;
 }
 
@@ -320,6 +330,10 @@ export class AgentTaskService {
   private readonly leaseMs: number;
   /** P3-1：租约回收定时器（unref，不拖住进程退出） */
   private leaseTimer: ReturnType<typeof setInterval> | undefined;
+  /** P3-2：agent 的 MCP server 配置来源 */
+  private readonly mcpServersFor:
+    | ((agentId: string) => Record<string, McpInjectionServer>)
+    | undefined;
 
   constructor(options: AgentTaskServiceOptions) {
     this.now = options.now ?? Date.now;
@@ -332,6 +346,7 @@ export class AgentTaskService {
     this.groupSink = options.groupSink;
     this.composePrompt = options.composePrompt;
     this.poolScope = options.pool?.scope;
+    this.mcpServersFor = options.mcpServersFor;
     this.leaseMs = Math.max(1_000, options.pool?.leaseMs ?? 10 * 60_000);
     mkdirSync(this.defaultCwd, { recursive: true });
 
@@ -1058,12 +1073,29 @@ export class AgentTaskService {
       detail: `command=${entry.command} ${(entry.args ?? []).join(" ")} protocol=${entry.protocol ?? "acp"}`,
     });
 
+    // ③.1 P3-2：MCP 注入（agent 级配置 → 目标协议载荷）。
+    //     未配置 = 静默；配置读失败 / 协议不支持 = 记一条警告，派单照常跑。
+    const mcpPlan = this.mcpPlanFor(task, entry.protocol);
+    if (mcpPlan.names.length > 0) {
+      this.appendEvent(
+        id,
+        "task/mcp",
+        `注入 MCP server: ${mcpPlan.names.join(", ")}（协议 ${entry.protocol ?? "acp"}）`,
+      );
+    }
+    for (const warning of mcpPlan.warnings) {
+      this.appendEvent(id, "task/mcp", warning);
+    }
+
     const driver = createRuntimeDriver(entry, {
       cwd: task.cwd,
       requestTimeoutMs: this.requestTimeoutMs,
       promptTimeoutMs: this.promptTimeoutMs,
       ...(entry.env ? { env: entry.env } : {}),
       ...(entry.args ? { extraArgs: entry.args } : {}),
+      ...(mcpPlan.names.length === 0
+        ? {}
+        : { mcp: { acpServers: mcpPlan.acpServers, claudeConfig: mcpPlan.claudeConfig } }),
       onLog: (level, message) => log[level]("dispatch", `${task.id}: ${message}`),
     });
     const run: ActiveRun = { driver, cancelled: false };
@@ -1148,6 +1180,32 @@ export class AgentTaskService {
       // 只清自己这一条：retry 会在同一个 taskId 上起新 run，别把新的删掉
       if (this.active.get(id) === run) this.active.delete(id);
       await driver.close(1000).catch(() => undefined);
+    }
+  }
+
+  /**
+   * P3-2：算出本次派单的 MCP 注入计划。
+   *
+   * 只有 `{agent}` 派单才注入（按 runtime 直派没有 agent 配置可依）；
+   * 读配置抛错时降级为空计划 + 一条警告 —— MCP 是增强，不是派单前置条件。
+   */
+  private mcpPlanFor(
+    task: AgentTaskRecord,
+    protocol: string | undefined,
+  ): McpInjectionPlan {
+    if (task.agentId === undefined || this.mcpServersFor === undefined) {
+      return { names: [], acpServers: [], claudeConfig: null, warnings: [] };
+    }
+    try {
+      return planMcpInjection(protocol, this.mcpServersFor(task.agentId));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        names: [],
+        acpServers: [],
+        claudeConfig: null,
+        warnings: [`mcp_config_error: 读取智能体 ${task.agentId} 的 MCP 配置失败，已跳过注入（${message}）`],
+      };
     }
   }
 

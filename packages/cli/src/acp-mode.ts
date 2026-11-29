@@ -16,6 +16,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentEvent, Config } from "@fengagent/core";
+import { McpClient, fromAcpMcpServers, registerMcpTools } from "@fengagent/tools";
 import type { AcpFrameReader, AcpFrameWriter, AcpLogFn } from "@fengagent/server/acp-stdio";
 
 /**
@@ -317,6 +318,12 @@ export async function startAcpMode(options: AcpModeOptions = {}): Promise<AcpMod
   }
 
   /**
+   * P3-2：会话 id → 本次会话的 MCP 客户端（会话结束时统一断开）。
+   * 只活在进程内，不落盘：MCP 连接是运行时资源，不应该跨进程续。
+   */
+  const sessionMcpClients = new Map<string, McpClient>();
+
+  /**
    * ACP 会话服务：`session/new` 与 `session/resume` 共用同一份会话库。
    *
    * - `createSession`：新建会话，Agent 在 prompt 时把消息写进同一份库；
@@ -355,6 +362,34 @@ export async function startAcpMode(options: AcpModeOptions = {}): Promise<AcpMod
     createAgent: createAcpAgent,
     createSessionEntry: (workdir) => sessionService.createSession(workdir),
     resumeAgent: (workdir, sessionId) => sessionService.resumeSession(workdir, sessionId),
+    // P3-2：会话级 MCP 注入（宿主 `session/new` 带来 mcpServers 时）
+    sessionMcp: {
+      register: async ({ sessionId, workdir, agent, mcpServers }) => {
+        const configs = fromAcpMcpServers(mcpServers);
+        if (Object.keys(configs).length === 0) {
+          return { servers: [], tools: 0, warnings: ["所有 mcpServers 条目都无效，已忽略"] };
+        }
+        // 同一会话重复 resume 时先断开上一份连接，避免句柄泄漏
+        const previous = sessionMcpClients.get(sessionId);
+        if (previous) {
+          sessionMcpClients.delete(sessionId);
+          await previous.disconnectAll();
+        }
+        const result = await registerMcpTools(agent.getToolRegistry(), workdir, { configs });
+        sessionMcpClients.set(sessionId, result.client);
+        return {
+          servers: result.connectedServers,
+          tools: result.toolCount,
+          warnings: result.failedServers.map((fail) => `${fail.name}: ${fail.error}`),
+        };
+      },
+      dispose: async (sessionId) => {
+        const client = sessionMcpClients.get(sessionId);
+        if (!client) return;
+        sessionMcpClients.delete(sessionId);
+        await client.disconnectAll();
+      },
+    },
     config,
     agentInfo: { name: "fengagent-acp", version: VERSION },
     ...(options.input ? { input: options.input } : {}),

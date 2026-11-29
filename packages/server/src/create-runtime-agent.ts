@@ -16,6 +16,7 @@
 import type { Agent } from "@fengagent/agent";
 import {
   Agent as AgentClass,
+  AgentMcpStore,
   AgentRegistry,
   ApprovalStore,
   ReflectionStore,
@@ -272,6 +273,10 @@ export interface CreateRuntimeAgentResult {
    */
   agentRegistry: AgentRegistry;
   /**
+   * 智能体级 MCP 配置仓（P3-2：`agents/<id>/mcp.json`）。
+   */
+  agentMcpStore: AgentMcpStore;
+  /**
    * Skill 挂载层仓（P1：`agent_skill` + `skill_revision`）。
    * `enableSessionStore=false` 或初始化失败时为 null（上下文装配退化为只注入 instructions）。
    */
@@ -417,6 +422,8 @@ export async function createRuntimeAgent(
       `Warn: 旧 agent 迁移失败（不影响启动）：${err instanceof Error ? err.message : String(err)}\n`,
     );
   }
+  // P3-2：agent 级 MCP 配置仓（<dataDir>/agents/<id>/mcp.json，目录即真相）
+  const agentMcpStore = new AgentMcpStore({ agentsDir: agentRegistry.directory });
   // A：插件市场目录（服务端抓取 + 缓存 + 分页 + 兼容分类）。抓取失败不阻断
   // 宿主启动：市场页拿到 stale/空列表比拿不到页面好。
   // D：已装插件的档位以本地 package.json 为准（离线也准），registry 只给未装
@@ -586,6 +593,9 @@ export async function createRuntimeAgent(
         // P0：`{agent}` 派单按绑定关系解析 runtime，并在 spawn 前二次校验改绑
         agentRegistry,
         composePrompt: composeAgentPrompt,
+        // P3-2：`{agent}` 派单时按该 agent 的 MCP 配置做协议注入（acp / claude）。
+        // 读配置失败由服务降级为警告，不影响派单。
+        mcpServersFor: (agentId) => agentMcpStore.enabledConfigs(agentId),
         // P2 负责人确认：成员的工具审批先查授权（once / session / permanent），
         // 查不到就落一条待裁决请求（目标 = 队长）并返回 deny —— 绝不静默挂起，
         // 也不因为「没人审批」把整轮任务判死（拒绝只作用于那一次工具调用）。
@@ -1023,6 +1033,7 @@ export async function createRuntimeAgent(
     squadService,
     approvalStore,
     agentRegistry,
+    agentMcpStore,
     skillMounts,
     skillService,
     agentGroupService,

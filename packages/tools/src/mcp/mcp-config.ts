@@ -63,6 +63,48 @@ export type SseServerConfig = z.infer<typeof SseServerConfigSchema>;
 export type ServerConfig = z.infer<typeof ServerConfigSchema>;
 export type McpServersConfig = z.infer<typeof McpServersConfigSchema>;
 
+/**
+ * 把 ACP `session/new` 的 `mcpServers` 载荷转成本包的配置映射（P3-2）。
+ *
+ * ACP 的 stdio 形状是 `{name, command, args, env, cwd}`，SSE 是
+ * `{name, type:"sse", url, headers}`；两个形状都缺 `enabled`，
+ * 这里统一补 `enabled: true`。坏条目直接丢弃（宿主配置问题不该拖垮建会话）。
+ */
+export function fromAcpMcpServers(raw: unknown): McpServersConfig {
+  if (!Array.isArray(raw)) return {};
+  const configs: Record<string, ServerConfig> = {};
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") continue;
+    const value = item as Record<string, unknown>;
+    const name = typeof value.name === "string" ? value.name.trim() : "";
+    if (name === "") continue;
+    try {
+      if (value.type === "sse") {
+        configs[name] = SseServerConfigSchema.parse({
+          type: "sse",
+          url: value.url,
+          headers: value.headers,
+          timeout: value.timeout,
+          enabled: true,
+        });
+      } else {
+        configs[name] = StdioServerConfigSchema.parse({
+          type: "stdio",
+          command: value.command,
+          args: value.args ?? [],
+          env: value.env,
+          cwd: value.cwd,
+          timeout: value.timeout,
+          enabled: true,
+        });
+      }
+    } catch {
+      // 单条坏配置丢弃：其余 server 照常注入
+    }
+  }
+  return configs;
+}
+
 // ──────────────────────────────────────────────
 // 常量
 // ──────────────────────────────────────────────

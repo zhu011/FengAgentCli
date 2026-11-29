@@ -435,8 +435,8 @@ env_refs: [GITHUB_TOKEN]    # 只存变量名，值在 config.json / secrets.env
 |---|---|---|---|
 | 指令（instructions） | `agent.md` 正文 | `PATCH /api/agents/:id {instructions}` | 派单/会话构造 system prompt 时读取；小队 briefing **追加**在其后（不覆盖） |
 | Skill | `agent_skill` 表 + `skills.json` 冗余 | §5.3.3 | 执行前解析为 skill 文本，注入 system prompt 的 skills 段；写盘场景另见 §5.3.4 |
-| MCP | `agent_mcp` 表 + `mcp.json` | `GET/PUT /api/agents/:id/mcp` | 按目标 runtime 协议注入：`acp` 走 initialize 的 mcpServers 字段；`claude-stream-json` 走 `--mcp-config`；不支持的 runtime 返回 `unsupported_mcp` 警告而不是失败 |
-| 外部平台集成 | `integrations.json` + `integration` 表 | `GET/PUT /api/agents/:id/integrations` | P3；实现形态 = 预置 MCP server（GitHub/Slack/Linear）+ 凭据引用；凭据只存引用，不落明文 |
+| MCP | `agents/<id>/mcp.json`（文件即真相；`config.mcp` 为启用名单兼容视图） | `GET/POST/PUT/PATCH/DELETE /api/agents/:id/mcp[/:name]` + `POST .../:name/probe` | 派单时按目标 runtime 协议注入：`acp` 走 `session/new`/`resume` 的 `mcpServers`；`claude-stream-json` 走 `--mcp-config`；不支持的 runtime 记 `unsupported_mcp` 警告而不是失败。详见 `docs/MCP-INTEGRATION.md` |
+| 外部平台集成 | `integrations.json` + 凭据引用（`secret://`） | `GET/PUT /api/agents/:id/integrations`（待实现） | 方案见 `docs/EXTERNAL-INTEGRATIONS.md`（待 owner 勾选平台）；实现形态 = 预置 MCP server（GitHub/Slack/Linear）+ 凭据引用；凭据只存引用，不落明文 |
 
 #### 5.1.6 设置：环境变量 / 自定义参数 / 访问权限
 
