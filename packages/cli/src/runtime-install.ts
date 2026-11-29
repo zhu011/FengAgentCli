@@ -8,6 +8,10 @@
  * 可移植性：command 优先解析为 PATH 上的全局 `fengagent` 命令；
  * 否则回退到当前可执行文件的绝对路径（编译二进制 / node 启动器 / bun 源码）。
  *
+ * `--dev`：跳过「先全局安装」这一步，直接把当前源码入口的绝对路径写进注册文件
+ * （`bun run <repo>/packages/cli/src/entry.ts acp`）。适合从仓库直接试 Multica
+ * 接入、或不想 `npm pack` / `npm install -g` 的开发者；代价是注册与这个检出目录绑定。
+ *
  * 凭据可见性：Multica 每次对话都会在**全新的空工作目录**里拉起运行时
  * （`task-<id>/workdir`），cwd 下没有 `.fengagent/config.json`，因此注册时
  * 会顺带把项目级凭据「补齐」到全局配置 `~/.fengagent/config.json`，
@@ -110,13 +114,17 @@ export function readProjectCredentials(dir: string): PartialConfig {
  * 2. 当前可执行文件本身（已编译二进制：fengagent-win-x64.exe 等）
  * 3. node 启动器（bin/fengagent.js）
  * 4. bun 源码直跑（bun run packages/cli/src/entry.ts）
+ *
+ * @param onPath - PATH 探测函数（默认查真实 PATH；测试可注入）
  */
-export function resolveLaunchCommand(): {
+export function resolveLaunchCommand(
+  onPath: (cmd: string) => boolean = isOnPath,
+): {
   command: string;
   args: string[];
 } {
   // 1. 优先使用 PATH 上的全局 fengagent 命令
-  if (isOnPath("fengagent")) {
+  if (onPath("fengagent")) {
     return { command: "fengagent", args: ["acp"] };
   }
 
@@ -139,9 +147,77 @@ export function resolveLaunchCommand(): {
   return { command: execPath, args: ["run", argv1, "acp"] };
 }
 
-/** 构建注册内容 */
-export function buildRegistration(): RuntimeRegistration {
-  const { command, args } = resolveLaunchCommand();
+/**
+ * `--dev` 的启动命令：**不查 PATH、不要求全局安装**，直接用「当前解释器 + 当前源码入口」。
+ *
+ * 为什么能免全局安装：Multica 守护进程拿注册文件里的 command/args 直接 spawn，
+ * 只要这对参数在本机可执行即可。dev 模式把 `bun/node` 的绝对路径与检出里的
+ * `packages/cli/src/entry.ts` 绝对路径写进去，从而绕开 PATH 上的 `fengagent`。
+ *
+ * @param options - 测试用覆盖（入口路径 / 解释器路径）
+ * @returns command/args；找不到源码入口时抛错（调用方负责转成可读提示）
+ */
+export function resolveDevLaunchCommand(
+  options: { entryPath?: string; execPath?: string } = {},
+): {
+  command: string;
+  args: string[];
+} {
+  const execPath = options.execPath ?? process.execPath;
+  const execName = basename(execPath).toLowerCase();
+  // 已编译二进制本身就是运行时入口：dev 与常规注册等价（此时 argv[1] 可能为空，不能报「找不到源码」）
+  if (execName.includes("fengagent")) {
+    return { command: execPath, args: ["acp"] };
+  }
+
+  const entryRaw = options.entryPath ?? (process.argv[1] ? resolve(process.argv[1]) : "");
+  if (!entryRaw) {
+    throw new Error(
+      "--dev 找不到源码入口（process.argv[1] 为空）。请在仓库里执行：bun run packages/cli/src/entry.ts runtime install --dev",
+    );
+  }
+  const entry = resolve(entryRaw);
+  if (!existsSync(entry)) {
+    throw new Error(
+      `--dev 需要当前源码入口存在，但 ${entry} 不存在。请在仓库里执行：bun run packages/cli/src/entry.ts runtime install --dev`,
+    );
+  }
+
+  // node 启动器 / 编译后的 JS：直接把入口当脚本
+  if (execName.includes("node")) {
+    return { command: execPath, args: [entry, "acp"] };
+  }
+  // bun：`bun run <entry.ts> acp`
+  return { command: execPath, args: ["run", entry, "acp"] };
+}
+
+/** buildRegistration 的选项 */
+export interface BuildRegistrationOptions {
+  /** dev 模式：注册当前源码入口，跳过全局安装 */
+  dev?: boolean;
+  /** 测试用：PATH 探测覆盖（仅非 dev 模式使用） */
+  onPath?: (cmd: string) => boolean;
+  /** 测试用：源码入口覆盖（仅 dev 模式使用） */
+  entryPath?: string;
+  /** 测试用：解释器路径覆盖（仅 dev 模式使用） */
+  execPath?: string;
+}
+
+/**
+ * 构建注册内容。
+ *
+ * @param options - dev 模式开关与测试覆盖
+ * @returns 待写入 `~/.multica/runtimes/fengagent.json` 的对象
+ */
+export function buildRegistration(
+  options: BuildRegistrationOptions = {},
+): RuntimeRegistration {
+  const { command, args } = options.dev
+    ? resolveDevLaunchCommand({
+        ...(options.entryPath !== undefined ? { entryPath: options.entryPath } : {}),
+        ...(options.execPath !== undefined ? { execPath: options.execPath } : {}),
+      })
+    : resolveLaunchCommand(options.onPath);
   const workdir = resolveWorkdir();
   const reg: RuntimeRegistration = {
     provider: "fengagent",
@@ -168,6 +244,14 @@ export interface InstallRuntimeOptions {
   globalConfigPath?: string;
   /** 项目配置根目录覆盖（测试用，默认自动探测） */
   projectDir?: string;
+  /** dev 模式：注册当前源码入口，不要求全局安装 */
+  dev?: boolean;
+  /** 测试用：PATH 探测覆盖（仅非 dev 模式使用） */
+  onPath?: (cmd: string) => boolean;
+  /** 测试用：源码入口覆盖（仅 dev 模式使用） */
+  entryPath?: string;
+  /** 测试用：解释器路径覆盖（仅 dev 模式使用） */
+  execPath?: string;
 }
 
 /** 凭据补齐结果 */
@@ -205,7 +289,12 @@ export function installRuntimeRegistration(
   const dir = runtimeRegistrationsDir();
   mkdirSync(dir, { recursive: true });
   const file = runtimeRegistrationPath();
-  const reg = buildRegistration();
+  const reg = buildRegistration({
+    ...(options.dev !== undefined ? { dev: options.dev } : {}),
+    ...(options.onPath !== undefined ? { onPath: options.onPath } : {}),
+    ...(options.entryPath !== undefined ? { entryPath: options.entryPath } : {}),
+    ...(options.execPath !== undefined ? { execPath: options.execPath } : {}),
+  });
   writeFileSync(file, JSON.stringify(reg, null, 2) + "\n", "utf-8");
 
   let credentials: CredentialSeedResult | null = null;

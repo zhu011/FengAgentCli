@@ -52,11 +52,15 @@ git clone https://github.com/zhu011/FengAgentCli.git
 cd FengAgentCli
 bun install
 
-# 2. 配 Key（以 DeepSeek 为例；也可跳过，启动后再配）
-export FENG_PROVIDER=openai-compatible
-export OPENAI_COMPATIBLE_API_KEY=sk-...
-export OPENAI_COMPATIBLE_BASE_URL=https://api.deepseek.com
-export FENG_MODEL=deepseek-chat
+# 2. 配 Key（二选一；也可跳过，启动后再配）
+cp .env.example .env        # 模板已写好四件套，改成你的 Key 即可
+bun run setup               # 或者：交互式提问（Provider / Key / Base URL / 模型），自动写 .env
+
+# 模板里的四件套（以 DeepSeek 为例，漏任何一项都跑不起来）：
+#   FENG_PROVIDER=openai-compatible
+#   OPENAI_COMPATIBLE_API_KEY=sk-...
+#   OPENAI_COMPATIBLE_BASE_URL=https://api.deepseek.com
+#   FENG_MODEL=deepseek-chat
 
 # 3a. 终端 TUI 对话
 bun run packages/cli/src/entry.ts
@@ -205,6 +209,15 @@ fengagent runtime install
 
 **Multica 侧发现机制**：Multica 检测自定义运行时看的是服务端运行时 Profile（`multica runtime profile`）中登记的 `command-name`（本项目 profile 名 `FengAgentCli`，命令 `fengagent`）在目标电脑上可解析——所以**全局安装是关键一步**，本地注册文件是补充信息。
 
+**不想全局安装（开发者 / 先试一下）**：加 `--dev`，注册文件里写的是「当前 bun + 本仓库源码入口」的绝对路径，跳过 `bun run pack && npm install -g`：
+
+```bash
+bun run runtime:install:dev     # 等价于 fengagent runtime install --dev
+# 或：bun run packages/cli/src/entry.ts runtime install --dev
+```
+
+代价：注册与这个检出目录（以及 bun 的安装位置）绑定，目录移动/删除后运行时启动失败；换回全局安装版直接再跑一次 `fengagent runtime install` 覆盖即可。
+
 撤销：`fengagent runtime uninstall`。
 
 权限桥（审批请求经 ACP 转发给 Multica 守护进程）与 ACP 路径细节见 [CONFIGURATION.md](./CONFIGURATION.md)。
@@ -227,7 +240,7 @@ WebUI「**团队**」→ 子导航「**技能库**」：
 
 - **四路导入**：
   1. 手动创建（名称 + 描述 + prompt 正文）；
-  2. URL 导入（github raw 等白名单域名，仅 https，≤1 MiB）；
+  2. URL 导入（github raw 等白名单域名，仅 https，≤1 MiB；自托管追加域名：环境变量 `FENG_URL_IMPORT_HOSTS=host1,host2`）；
   3. 本地文件导入（允许根内 .md 路径）；
   4. 从运行时复制（读该 runtime 声明的 skills 根，如 `~/.claude/skills`）；
 - 同名冲突策略：rename（自动改名）/ fail（报错）/ overwrite（覆盖，旧版进版本历史——**版本快照可回滚**）；

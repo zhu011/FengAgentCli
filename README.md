@@ -60,11 +60,13 @@ git clone https://github.com/zhu011/FengAgentCli.git
 cd FengAgentCli
 bun install
 
-# 2. 配置 API Key（以 DeepSeek 为例）
-export FENG_PROVIDER=openai-compatible
-export OPENAI_COMPATIBLE_API_KEY=sk-...
-export OPENAI_COMPATIBLE_BASE_URL=https://api.deepseek.com
-export FENG_MODEL=deepseek-chat            # 主模型 ID：不设会退回默认 claude-sonnet-4-20250514
+# 2. 配置 API Key（二选一：交互式 / 抄模板）
+bun run setup                     # 按提示选 Provider、填 Key，自动写 .env
+cp .env.example .env              # 或者：改模板里的四件套（.env 已被 gitignore）
+#   FENG_PROVIDER=openai-compatible
+#   OPENAI_COMPATIBLE_API_KEY=sk-...
+#   OPENAI_COMPATIBLE_BASE_URL=https://api.deepseek.com
+#   FENG_MODEL=deepseek-chat        # 主模型 ID：不设会退回默认 claude-sonnet-4-20250514
 
 # 3. 启动
 bun run packages/cli/src/entry.ts     # 终端 TUI 对话
@@ -85,6 +87,10 @@ fengagent acp              # ACP 服务（Multica 运行时）：stdio JSON-RPC
 fengagent acp --acp-http   # ACP 服务改走 HTTP + SSE（人工调试 / WebUI）
 fengagent runtime install  # 注册为 Multica 本地运行时（并把项目凭据补齐到 ~/.fengagent/config.json）
 ```
+
+> 不想全局安装也能注册：在仓库里跑 `bun run runtime:install:dev`
+> （= `fengagent runtime install --dev`），注册文件会写「当前 bun + 本仓库源码入口」的绝对路径。
+> 代价是注册与这个检出目录绑定，移动/删除目录后运行时失效。
 
 > **`fengagent acp` 的两种传输**：默认 **stdio JSON-RPC** —— Multica 桌面守护进程把运行时
 > 当子进程拉起，通过 stdin/stdout 跑 ACP（Agent Client Protocol），因此 stdout 是协议专用

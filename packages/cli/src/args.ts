@@ -26,6 +26,8 @@ export interface ParsedArgs {
   runtime?: "install" | "uninstall";
   /** runtime install 时跳过「项目凭据补齐到全局配置」 */
   noGlobalConfig: boolean;
+  /** runtime install --dev：注册当前源码入口，跳过全局安装 */
+  dev: boolean;
   /** 是否强制非交互模式（--print） */
   print: boolean;
   /** 额外的位置参数（非选项参数） */
@@ -64,6 +66,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     acpHttp: false,
     print: false,
     noGlobalConfig: false,
+    dev: false,
     positional: [],
     help: false,
     version: false,
@@ -112,6 +115,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
         break;
       case "--no-global-config":
         result.noGlobalConfig = true;
+        break;
+      case "--dev":
+        result.dev = true;
         break;
       case "--help":
       case "-h":
@@ -186,6 +192,15 @@ export function parseArgs(argv: string[]): ParsedArgs {
     i++;
   }
 
+  // --dev 只对「注册为运行时」有意义：单独出现或配 uninstall 都是误用，直接报错，
+  // 避免用户以为加了个无害选项、实际什么都没发生。
+  if (result.dev && result.runtime !== "install") {
+    throw {
+      message: "--dev is only valid with: runtime install",
+      arg: "--dev",
+    } satisfies ArgParseError;
+  }
+
   return result;
 }
 
@@ -205,6 +220,7 @@ export function getHelpText(): string {
   --print                强制非交互模式（输出到 stdout）
   --acp-http             acp 子命令改用 HTTP + SSE 传输（默认走 stdio JSON-RPC）
   --no-global-config     runtime install 时跳过「项目凭据补齐到全局配置」
+  --dev                  与 runtime install 同用：注册当前源码入口，跳过全局安装
   -h, --help             显示帮助
   -v, --version          显示版本
 
@@ -217,6 +233,8 @@ export function getHelpText(): string {
   runtime install        注册为 Multica 本地运行时（写入 ~/.multica/runtimes/fengagent.json，
                          并把项目级 Provider 凭据补齐到 ~/.fengagent/config.json）
   runtime uninstall      移除 Multica 本地运行时注册
+                         --dev：不要求全局安装，直接把当前源码入口写进注册文件
+                                （fengagent runtime install --dev，或 bun run runtime:install:dev）
 
 示例:
   feng "帮我读取 package.json"
@@ -227,6 +245,7 @@ export function getHelpText(): string {
   feng acp                       # stdio JSON-RPC ACP（Multica 守护进程调用）
   feng acp --acp-http            # HTTP + SSE ACP（人工调试 / WebUI）
   feng runtime install
+  feng runtime install --dev     # 免全局安装：注册当前源码入口
 
 环境变量:
   FENG_CONFIG_FILE       显式指定配置文件路径（最高文件层，不依赖工作目录）

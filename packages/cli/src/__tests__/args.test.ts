@@ -110,6 +110,22 @@ describe("parseArgs", () => {
   test("--session 缺少值时抛出错误", () => {
     expect(() => parseArgs(["--session"])).toThrow();
   });
+
+  test("解析 runtime install --dev", () => {
+    const result = parseArgs(["runtime", "install", "--dev"]);
+    expect(result.runtime).toBe("install");
+    expect(result.dev).toBe(true);
+  });
+
+  test("runtime install 默认非 dev", () => {
+    expect(parseArgs(["runtime", "install"]).dev).toBe(false);
+  });
+
+  test("--dev 只能配 runtime install，其它位置报错", () => {
+    expect(() => parseArgs(["--dev"])).toThrow();
+    expect(() => parseArgs(["runtime", "uninstall", "--dev"])).toThrow();
+    expect(() => parseArgs(["serve", "--dev"])).toThrow();
+  });
 });
 
 describe("getHelpText", () => {
@@ -122,6 +138,7 @@ describe("getHelpText", () => {
     expect(text).toContain("--session");
     expect(text).toContain("serve");
     expect(text).toContain("/help");
+    expect(text).toContain("--dev");
   });
 });
 

@@ -8,13 +8,16 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readConfigFileSync } from "@fengagent/core";
 import {
+  buildRegistration,
   installRuntimeRegistration,
   readProjectCredentials,
+  resolveDevLaunchCommand,
+  resolveLaunchCommand,
   runtimeRegistrationPath,
 } from "../runtime-install.ts";
 
@@ -180,5 +183,112 @@ describe("installRuntimeRegistration 凭据补齐", () => {
 
     expect(result.credentials).toBeNull();
     expect(readConfigFileSync(globalPath)).toEqual({});
+  });
+});
+
+// ──────────────────────────────────────────────
+// --dev：免全局安装注册（注册当前源码入口）
+// ──────────────────────────────────────────────
+
+describe("resolveDevLaunchCommand", () => {
+  function makeEntry(): string {
+    const dir = makeTempDir("feng-src-");
+    const entry = join(dir, "entry.ts");
+    writeFileSync(entry, "// fake cli entry\n", "utf-8");
+    return entry;
+  }
+
+  test("bun 解释器：bun run <入口> acp", () => {
+    const entry = makeEntry();
+    const execPath = "C:\\Users\\me\\.bun\\bin\\bun.exe";
+
+    expect(resolveDevLaunchCommand({ entryPath: entry, execPath })).toEqual({
+      command: execPath,
+      args: ["run", entry, "acp"],
+    });
+  });
+
+  test("node 解释器：node <入口> acp", () => {
+    const entry = makeEntry();
+    const execPath = "C:\\Program Files\\nodejs\\node.exe";
+
+    expect(resolveDevLaunchCommand({ entryPath: entry, execPath })).toEqual({
+      command: execPath,
+      args: [entry, "acp"],
+    });
+  });
+
+  test("源码入口不存在时报错（提示怎么跑）", () => {
+    expect(() =>
+      resolveDevLaunchCommand({ entryPath: "D:\\nope\\entry.ts", execPath: "bun.exe" }),
+    ).toThrow(/--dev/);
+  });
+
+  test("已编译二进制：--dev 等价于自身入口，不要求源码路径", () => {
+    const execPath = "D:\\AgentCode\\FengAgentCli\\dist\\fengagent-win-x64.exe";
+
+    expect(resolveDevLaunchCommand({ entryPath: "", execPath })).toEqual({
+      command: execPath,
+      args: ["acp"],
+    });
+  });
+});
+
+describe("buildRegistration --dev", () => {
+  test("dev 模式不查 PATH：即使 PATH 上有 fengagent 也注册绝对入口", () => {
+    const dir = makeTempDir("feng-src-");
+    const entry = join(dir, "entry.ts");
+    writeFileSync(entry, "// fake cli entry\n", "utf-8");
+    const execPath = "C:\\Users\\me\\.bun\\bin\\bun.exe";
+
+    const reg = buildRegistration({
+      dev: true,
+      entryPath: entry,
+      execPath,
+      // 故意让 PATH 探测命中：dev 模式必须忽略它
+      onPath: () => true,
+    });
+
+    expect(reg.command).toBe(execPath);
+    expect(reg.args).toEqual(["run", entry, "acp"]);
+    expect(reg.protocol).toBe("acp");
+    expect(reg.launchHeader).toBe("fengagent acp");
+  });
+
+  test("非 dev 模式仍然优先 PATH 上的全局命令", () => {
+    const reg = buildRegistration({ onPath: () => true });
+    expect(reg.command).toBe("fengagent");
+    expect(reg.args).toEqual(["acp"]);
+  });
+
+  test("非 dev 且 PATH 未命中时回退到当前解释器（不因缺少全局安装而失败）", () => {
+    const reg = buildRegistration({ onPath: () => false });
+    expect(reg.command).toBe(process.execPath);
+    expect(reg.args[reg.args.length - 1]).toBe("acp");
+  });
+
+  test("installRuntimeRegistration(dev) 把 dev 启动命令写进注册文件", () => {
+    const entry = join(makeTempDir("feng-src-"), "entry.ts");
+    writeFileSync(entry, "// fake cli entry\n", "utf-8");
+    const execPath = "C:\\Users\\me\\.bun\\bin\\bun.exe";
+
+    const result = installRuntimeRegistration({
+      dev: true,
+      entryPath: entry,
+      execPath,
+      seedGlobalConfig: false,
+    });
+
+    const written = JSON.parse(readFileSync(result.file, "utf-8")) as {
+      command: string;
+      args: string[];
+    };
+    expect(written.command).toBe(execPath);
+    expect(written.args).toEqual(["run", entry, "acp"]);
+    expect(result.registration.command).toBe(execPath);
+  });
+
+  test("resolveLaunchCommand 可注入 PATH 探测（避免测试依赖本机环境）", () => {
+    expect(resolveLaunchCommand(() => false).command).toBe(process.execPath);
   });
 });

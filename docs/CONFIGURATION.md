@@ -355,6 +355,7 @@ WebUI 的团队页「技能库」走 `/api/skills` 管理这套技能：
 | `runtime install` | 注册为 Multica 本地运行时，并把项目凭据补齐到全局配置 |
 | `runtime uninstall` | 移除 Multica 本地运行时注册 |
 | `--no-global-config` | 与 `runtime install` 同用：跳过凭据补齐 |
+| `--dev` | 与 `runtime install` 同用：不要求全局安装，注册当前源码入口（`bun run <repo>/packages/cli/src/entry.ts acp`）；注册与该检出目录绑定 |
 
 ## TUI 命令：`/provider`（配置 Provider）
 

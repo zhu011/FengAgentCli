@@ -128,11 +128,22 @@ export async function main(argv: string[]): Promise<void> {
     if (parsed.runtime === "install") {
       const { file, registration, credentials } = installRuntimeRegistration({
         seedGlobalConfig: !parsed.noGlobalConfig,
+        dev: parsed.dev,
       });
       process.stdout.write(`FengAgentCli 已注册为 Multica 本地运行时：\n  ${file}\n`);
       process.stdout.write(
         `Multica 应能检测到 "${registration.displayName}" 运行时（launchHeader: ${registration.launchHeader}）。\n`,
       );
+      process.stdout.write(
+        `启动命令：${[registration.command, ...registration.args].join(" ")}\n`,
+      );
+      if (parsed.dev) {
+        process.stdout.write(
+          "\n[dev 模式] 未要求全局安装：注册的是当前源码入口。\n" +
+            "  注意：这个检出目录（以及上面的 bun 路径）移动或删除后，运行时将无法启动；" +
+            "换回全局安装的版本请直接执行 `fengagent runtime install`。\n",
+        );
+      }
       if (credentials) {
         process.stdout.write(
           `\n已把项目级 Provider 凭据补齐到全局配置（${credentials.keys.length} 项）：\n` +

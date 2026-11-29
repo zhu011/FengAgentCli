@@ -45,6 +45,12 @@ screenshots/tui-raw/
 # bun install 本地缓存（沙箱无网络缓存目录时使用）
 .bun-cache/
 
+# 本地 LLM 凭据（模板 .env.example 提交，实际 .env 绝不提交）
+.env
+.env.*
+!.env.example
+.env.bak
+
 # npm 本地打包/安装测试产物
 .npm-cache/
 .npm-test-prefix/
