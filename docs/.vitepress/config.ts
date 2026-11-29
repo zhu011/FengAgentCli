@@ -87,6 +87,7 @@ export default defineConfig({
           { text: "扩展指南", link: "/EXTENDING" },
           { text: "开发指南", link: "/DEVELOPMENT" },
           { text: "dsh 互通契约", link: "/DSH-CONTRACT-MAP" },
+          { text: "DSH 接入 Multica（运行时）", link: "/DSH-MULTICA-INTEGRATION" },
         ],
       },
       {

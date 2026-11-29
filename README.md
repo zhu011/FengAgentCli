@@ -196,6 +196,7 @@ powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows
 | [群聊契约](docs/GROUPS.md) | 多 Agent 群聊模型（群 / 消息 / 流式事件 / 拍板收口） |
 | [Settings 服务面](docs/SETTINGS.md) | 模型设置 API、`settings.json`、热切换与 Key 掩码 |
 | [dsh 互通契约](docs/DSH-CONTRACT-MAP.md) | dsh ↔ FengAgentCli 服务契约映射（插件双向互通） |
+| [DSH 接入 Multica](docs/DSH-MULTICA-INTEGRATION.md) | 把 DSH（dsh-TUI）注册成 Multica 运行时：ACP profile、`command_name` 解析、`MULTICA_TOKEN` 缺口与规避、端到端验收、常见坑 |
 | [实验沙箱](docs/SANDBOX.md) | 沙箱安全模型与编程接口 |
 | [评测与自优化](docs/EVALUATION.md) | 可观测性接入、评测模块使用手册、自优化流程 |
 | [RSI 日常使用指南](docs/RSI-USAGE.md) | 测试集 JSON 结构与路径、`eval --judge` 产卡、对话自动注入、`FENG_REFLECT_*` 开关、观察与边界 |
