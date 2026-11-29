@@ -715,6 +715,16 @@ export interface ClaimableTask {
   createdAt: string;
 }
 
+/** P3-1：池视图条目（GET /api/agent-tasks?pool=1：含已被认领/租约态） */
+export interface PoolTask extends ClaimableTask {
+  /** 认领人（claimed/dispatched/running 才有） */
+  claimedBy?: string;
+  claimedAt?: string;
+  leaseExpiresAt?: string;
+  /** 租约是否已过期（后端直接给结论，前端不算时间） */
+  leaseExpired: boolean;
+}
+
 /** P3-1：认领结果（POST /api/agent-tasks/:id/claim） */
 export interface ClaimResult {
   ok: boolean;

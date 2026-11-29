@@ -51,6 +51,7 @@ import type {
   SessionMeta,
   AgentSkillMount,
   ClaimableTask,
+  PoolTask,
   ClaimResult,
   SquadInfo,
   SquadInput,
@@ -693,8 +694,11 @@ export class ApiClient {
   // ──────────────────────────────────────────────
 
   /** GET /api/agent-tasks?claimable=1 — 池内可认领任务（可按 squad 过滤） */
-  async listClaimableTasks(squadId?: string): Promise<ClaimableTask[]> {
-    const qs = squadId ? `?claimable=1&squad=${encodeURIComponent(squadId)}` : "?claimable=1";
+  async listClaimableTasks(squadId?: string, agentId?: string): Promise<ClaimableTask[]> {
+    const params = new URLSearchParams({ claimable: "1" });
+    if (squadId) params.set("squad", squadId);
+    if (agentId) params.set("agent", agentId);
+    const qs = `?${params.toString()}`;
     const res = await fetch(`${this.baseUrl}/api/agent-tasks${qs}`);
     if (!res.ok) throw await this.toApiError(res, "Failed to list claimable tasks");
     return (await res.json()) as ClaimableTask[];
@@ -705,6 +709,14 @@ export class ApiClient {
    *
    * 认领后任务进 claimed + 租约；租约过期 requeue 回池（不判死）。
    */
+  /** GET /api/agent-tasks?pool=1 — 池视图（含已被认领/租约态，leaseExpired 后端给结论） */
+  async listPoolTasks(squadId?: string): Promise<PoolTask[]> {
+    const qs = squadId ? `?pool=1&squad=${encodeURIComponent(squadId)}` : "?pool=1";
+    const res = await fetch(`${this.baseUrl}/api/agent-tasks${qs}`);
+    if (!res.ok) throw await this.toApiError(res, "Failed to list pool tasks");
+    return (await res.json()) as PoolTask[];
+  }
+
   async claimTask(taskId: string, agentId: string): Promise<ClaimResult> {
     const res = await fetch(`${this.baseUrl}/api/agent-tasks/${encodeURIComponent(taskId)}/claim`, {
       method: "POST",

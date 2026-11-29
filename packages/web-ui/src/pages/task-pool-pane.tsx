@@ -1,73 +1,23 @@
 /**
  * @fengagent/web-ui — 任务池视图（P3-1：opt-in 任务池认领）
  *
- * 挂小队详情页「任务池」页签。契约对齐 spec P3-1 / claude大哥 调研 6 点：
- * - claimable 列表（GET /api/agent-tasks?claimable=1&squad=…，池范围过滤）；
- * - 原子认领（POST /:id/claim {agent}——输家 409 原样展示，不静默）；
- * - 已认领/租约态展示（claimed 徽标 + 租约到期提示；过期 requeue 回池）；
- * - 认领策略说明：assigned（点名，默认）vs pool（开放池，成员按需抢单）。
- *
- * 后端未落地时回退演示数据（claim-mock），页面有提示。
+ * 挂小队详情页「任务池」区。契约对齐 DSH P3-1 后端（5fbe133）：
+ * - claimable 列表（GET /api/agent-tasks?claimable=1&squad=…）；
+ * - 原子认领（POST /:id/claim {agent}——输家 409 原样展示）；
+ * - 池视图（GET /api/agent-tasks?pool=1&squad=…）：已被认领/租约态
+ *   （claimedBy / leaseExpiresAt / leaseExpired——后端给结论，前端不算时间）；
+ * - 认领策略：assigned 点名派发为默认不变，pool 才进池（opt-in）。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Hand, Loader2, RefreshCw } from "lucide-react";
 import type { ApiClient } from "../api/client.ts";
-import { ApiError } from "../api/client.ts";
-import type { ClaimableTask } from "../api/types.ts";
-
-/** 演示回退：claimable 任务 + 内存认领 */
-class ClaimPoolMock {
-  private tasks = new Map<string, ClaimableTask & { claimedBy?: string; leaseExpiresAt?: number }>();
-
-  seed(squadId: string): void {
-    if (this.tasks.size > 0) return;
-    this.tasks.set("pool-task-1", {
-      id: "pool-task-1",
-      content: "梳理登录页错误提示文案",
-      poolScope: squadId,
-      claimPolicy: "pool",
-      skillTags: ["frontend"],
-      createdAt: new Date().toISOString(),
-    });
-    this.tasks.set("pool-task-2", {
-      id: "pool-task-2",
-      content: "排查 CI 偶发红的 claude-client 用例",
-      poolScope: squadId,
-      claimPolicy: "pool",
-      skillTags: ["test"],
-      createdAt: new Date().toISOString(),
-    });
-  }
-
-  async list(squadId?: string): Promise<ClaimableTask[]> {
-    return [...this.tasks.values()]
-      .filter((t) => !t.claimedBy)
-      .filter((t) => !squadId || t.poolScope === squadId)
-      .map(({ id, content, poolScope, claimPolicy, skillTags, createdAt }) => ({
-        id, content, poolScope, claimPolicy, skillTags, createdAt,
-      }));
-  }
-
-  async claim(taskId: string, agentId: string): Promise<{ ok: boolean; status: string; leaseExpiresAt: number }> {
-    const task = this.tasks.get(taskId);
-    if (!task) throw new ApiError(`任务不存在: ${taskId}`, 404, "not_found");
-    if (task.claimedBy) throw new ApiError(`任务已被「${task.claimedBy}」认领`, 409, "conflict");
-    task.claimedBy = agentId;
-    task.leaseExpiresAt = Date.now() + 10 * 60_000;
-    return { ok: true, status: "claimed", leaseExpiresAt: task.leaseExpiresAt };
-  }
-}
+import type { ClaimableTask, PoolTask } from "../api/types.ts";
 
 /** 任务池（小队详情页签） */
 export function TaskPoolPane({ client, squadId }: { client: ApiClient; squadId: string }) {
-  const forceMock = useMemo(
-    () => new URLSearchParams(window.location.search).get("mock") === "1",
-    [],
-  );
-  const mockRef = useRef<ClaimPoolMock | null>(null);
-  const [mockMode, setMockMode] = useState(false);
-  const [tasks, setTasks] = useState<ClaimableTask[]>([]);
+  const [claimable, setClaimable] = useState<ClaimableTask[]>([]);
+  const [pool, setPool] = useState<PoolTask[]>([]);
   const [agents, setAgents] = useState<Array<{ id: string; displayName: string }>>([]);
   const [claimAgent, setClaimAgent] = useState("");
   const [loading, setLoading] = useState(false);
@@ -75,44 +25,22 @@ export function TaskPoolPane({ client, squadId }: { client: ApiClient; squadId: 
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
-  const useSource = useCallback(() => {
-    if (mockMode) {
-      mockRef.current ??= new ClaimPoolMock();
-      mockRef.current.seed(squadId);
-      return mockRef.current;
-    }
-    return {
-      list: () => client.listClaimableTasks(squadId),
-      claim: (id: string, agent: string) => client.claimTask(id, agent),
-    };
-  }, [mockMode, client, squadId]);
-
   const reload = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      setTasks(await useSource().list());
+      const [claim, poolView] = await Promise.all([
+        client.listClaimableTasks(squadId),
+        client.listPoolTasks(squadId),
+      ]);
+      setClaimable(claim);
+      setPool(poolView);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [useSource]);
-
-  useEffect(() => {
-    void (async () => {
-      if (forceMock) {
-        setMockMode(true);
-        return;
-      }
-      try {
-        await client.listClaimableTasks(squadId);
-        setMockMode(false);
-      } catch {
-        setMockMode(true);
-      }
-    })();
-  }, [client, squadId, forceMock]);
+  }, [client, squadId]);
 
   useEffect(() => {
     void reload();
@@ -140,8 +68,10 @@ export function TaskPoolPane({ client, squadId }: { client: ApiClient; squadId: 
     setError(null);
     setNotice(null);
     try {
-      const result = await useSource().claim(taskId, agentId);
-      setNotice(`已认领「${taskId}」（租约至 ${new Date(result.leaseExpiresAt).toLocaleTimeString()}；过期自动回池）`);
+      const result = await client.claimTask(taskId, agentId);
+      setNotice(
+        `已认领「${taskId.slice(0, 24)}…」（租约至 ${new Date(result.leaseExpiresAt).toLocaleTimeString()}；过期自动回池）`,
+      );
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "认领失败（可能已被抢走）");
@@ -161,9 +91,6 @@ export function TaskPoolPane({ client, squadId }: { client: ApiClient; squadId: 
           <RefreshCw size={14} aria-hidden="true" /> 刷新
         </button>
       </div>
-      {mockMode && (
-        <div className="ag-page__hint">任务池后端未就绪，已回退演示数据（真实 claimable/claim API 落地后自动切换）</div>
-      )}
       {error && <div className="ag-page__hint ag-page__hint--error">{error}</div>}
       {notice && <div className="ag-page__hint">{notice}</div>}
 
@@ -189,15 +116,16 @@ export function TaskPoolPane({ client, squadId }: { client: ApiClient; squadId: 
         </select>
       </div>
 
+      {/* 可认领列表 */}
       {loading ? (
         <div className="ag-page__empty">
           <Loader2 className="ag-page__spin" size={16} aria-hidden="true" /> 加载中…
         </div>
-      ) : tasks.length === 0 ? (
+      ) : claimable.length === 0 ? (
         <div className="ag-page__empty" data-testid="pool-empty">池内暂无可认领任务</div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {tasks.map((t) => (
+          {claimable.map((t) => (
             <div key={t.id} className="permission-grants__item" data-claimable-id={t.id} style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span className="permission-grants__tool">{t.content.slice(0, 60)}</span>
@@ -223,6 +151,30 @@ export function TaskPoolPane({ client, squadId }: { client: ApiClient; squadId: 
           ))}
         </div>
       )}
+
+      {/* 已被认领/租约态（池视图） */}
+      <div className="ag-form__row" style={{ marginTop: 12 }}>
+        <label className="ag-form__label">已被认领 / 租约态（{pool.filter((t) => t.claimedBy).length}）</label>
+        {pool.filter((t) => t.claimedBy).length === 0 ? (
+          <span className="ag-runtime-card__meta" style={{ opacity: 0.7 }}>（暂无认领中任务）</span>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {pool.filter((t) => t.claimedBy).map((t) => (
+              <div key={t.id} className="permission-grants__item" data-claimed-task-id={t.id}>
+                <span className="permission-grants__tool">{t.content.slice(0, 40)}</span>
+                <span className={`permission-grants__badge ${t.leaseExpired ? "permission-grants__badge--deny" : "permission-grants__badge--running"}`}>
+                  {t.leaseExpired ? "租约过期 · 待回收" : `${t.claimedBy} 持有`}
+                </span>
+                {!t.leaseExpired && t.leaseExpiresAt && (
+                  <span className="ag-runtime-card__meta" style={{ opacity: 0.6 }}>
+                    至 {new Date(t.leaseExpiresAt).toLocaleTimeString()}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
