@@ -686,7 +686,7 @@ export function TeamsPage({ client, deepLink, onNavigate }: TeamsPageProps) {
       ) : subView === "agents" ? (
         <AgentsView client={client} />
       ) : subView === "squads" ? (
-        <SquadsView client={client} />
+        <SquadsView client={client} onGoAgents={() => changeSubView("agents")} />
       ) : subView === "members" ? (
         <RuntimeLibraryView
           runtimes={library.runtimes}

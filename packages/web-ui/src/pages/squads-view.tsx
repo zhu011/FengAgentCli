@@ -15,8 +15,8 @@ import { SquadsMock, type SquadSource } from "../api/squads-mock.ts";
 import type { AgentCard, SquadInfo } from "../api/types.ts";
 import { SquadDetailView } from "./squad-detail.tsx";
 
-/** 小队子视图（团队页）：列表 ⇄ 详情 */
-export function SquadsView({ client }: { client: ApiClient }) {
+/** 小队子视图（团队页）：列表 ⇄ 详情；onGoAgents = 建队前跳「智能体」创建（上手优化） */
+export function SquadsView({ client, onGoAgents }: { client: ApiClient; onGoAgents?: () => void }) {
   const forceMock = useMemo(
     () => new URLSearchParams(window.location.search).get("mock") === "1",
     [],
@@ -187,13 +187,30 @@ export function SquadsView({ client }: { client: ApiClient }) {
                 ))}
               </select>
             ) : (
-              <input
-                id="sq-leader"
-                className="ag-form__select"
-                value={newLeader}
-                placeholder="智能体 id（可先在「智能体」页创建）"
-                onChange={(e) => setNewLeader(e.target.value)}
-              />
+              <>
+                <input
+                  id="sq-leader"
+                  className="ag-form__select"
+                  value={newLeader}
+                  placeholder="智能体 id（可先在下方创建后回来选）"
+                  onChange={(e) => setNewLeader(e.target.value)}
+                />
+                <div className="ag-page__hint" data-testid="squad-create-no-agents">
+                  还没有可选的智能体——队长必须是已有智能体。
+                  {onGoAgents ? (
+                    <button
+                      type="button"
+                      className="ag-btn ag-btn--mini"
+                      onClick={onGoAgents}
+                      title="切到「智能体」子页，模板一键创建后再回来建队"
+                    >
+                      先去创建智能体 →
+                    </button>
+                  ) : (
+                    "先在「智能体」子页创建。"
+                  )}
+                </div>
+              </>
             )}
           </div>
           <div className="ag-form__actions">

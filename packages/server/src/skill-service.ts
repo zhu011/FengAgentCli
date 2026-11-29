@@ -209,6 +209,19 @@ export const DEFAULT_URL_IMPORT_HOSTS: readonly string[] = [
   "www.anet.sh",
 ];
 
+/** 自托管追加白名单的环境变量（逗号/空白分隔；构造时与缺省名单去重合并） */
+export const URL_IMPORT_HOSTS_ENV = "FENG_URL_IMPORT_HOSTS";
+
+/** 解析 FENG_URL_IMPORT_HOSTS（逗号/空白分隔，去空格） */
+function parseUrlImportHostsEnv(env: Record<string, string | undefined>): string[] {
+  const raw = env[URL_IMPORT_HOSTS_ENV];
+  if (!raw || raw.trim() === "") return [];
+  return raw
+    .split(/[\s,]+/)
+    .map((host) => host.trim().toLowerCase())
+    .filter((host) => host !== "");
+}
+
 /** 各运行时声明的 skills 根（runtime_copy 只读这些根，spec §5.3.2） */
 const DEFAULT_RUNTIME_SKILL_ROOTS: Record<string, string[]> = {
   claude: ["~/.claude/skills"],
@@ -306,7 +319,11 @@ export class SkillService {
     this.importRoots = (options.importRoots ?? []).map((root) => expandPath(root, this.env));
     this.runtimeSkillRoots = options.runtimeSkillRoots ?? DEFAULT_RUNTIME_SKILL_ROOTS;
     this.urlHostAllowlist = [
-      ...new Set([...DEFAULT_URL_IMPORT_HOSTS, ...(options.urlHostAllowlist ?? [])]),
+      ...new Set([
+        ...DEFAULT_URL_IMPORT_HOSTS,
+        ...(options.urlHostAllowlist ?? []),
+        ...parseUrlImportHostsEnv(this.env),
+      ]),
     ];
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.now = options.now ?? Date.now;
@@ -809,7 +826,8 @@ export class SkillService {
     }
     if (!this.urlHostAllowlist.includes(url.hostname)) {
       throw new SkillServiceError(
-        `域名不在白名单: ${url.hostname}（允许: ${this.urlHostAllowlist.join(" / ")}）`,
+        `域名不在白名单: ${url.hostname}（允许: ${this.urlHostAllowlist.join(" / ")}；` +
+          `自托管可通过环境变量 ${URL_IMPORT_HOSTS_ENV} 追加，逗号分隔）`,
         "bad_request",
       );
     }

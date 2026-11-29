@@ -52,6 +52,9 @@ import type {
   AgentSkillMount,
   ClaimableTask,
   PoolTask,
+  AgentMcpServerView,
+  McpServerInput,
+  McpProbeResult,
   ClaimResult,
   SquadInfo,
   SquadInput,
@@ -689,6 +692,52 @@ export class ApiClient {
   }
 
 
+  // ──────────────────────────────────────────────
+  // agent 的 MCP server 配置（P3-2）
+  // ──────────────────────────────────────────────
+
+  /** GET /api/agents/:id/mcp — MCP server 列表（敏感值掩码 + mounted 状态） */
+  async listMcpServers(agentId: string): Promise<AgentMcpServerView[]> {
+    const res = await fetch(`${this.baseUrl}/api/agents/${encodeURIComponent(agentId)}/mcp`);
+    if (!res.ok) throw await this.toApiError(res, "Failed to list MCP servers");
+    return (await res.json()) as AgentMcpServerView[];
+  }
+
+  /** POST /api/agents/:id/mcp — 新增 server（重名 409） */
+  async addMcpServer(agentId: string, name: string, config: McpServerInput): Promise<AgentMcpServerView[]> {
+    const res = await fetch(`${this.baseUrl}/api/agents/${encodeURIComponent(agentId)}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, config }),
+    });
+    if (!res.ok) throw await this.toApiError(res, "Failed to add MCP server");
+    return (await res.json()) as AgentMcpServerView[];
+  }
+
+  /** PATCH /api/agents/:id/mcp/:name — 改配置 / 启停（"****" 沿用旧敏感值） */
+  async updateMcpServer(agentId: string, name: string, patch: Partial<McpServerInput>): Promise<AgentMcpServerView[]> {
+    const res = await fetch(`${this.baseUrl}/api/agents/${encodeURIComponent(agentId)}/mcp/${encodeURIComponent(name)}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) throw await this.toApiError(res, "Failed to update MCP server");
+    return (await res.json()) as AgentMcpServerView[];
+  }
+
+  /** DELETE /api/agents/:id/mcp/:name — 删除（并摘掉启用名单） */
+  async deleteMcpServer(agentId: string, name: string): Promise<AgentMcpServerView[]> {
+    const res = await fetch(`${this.baseUrl}/api/agents/${encodeURIComponent(agentId)}/mcp/${encodeURIComponent(name)}`, { method: "DELETE" });
+    if (!res.ok) throw await this.toApiError(res, "Failed to delete MCP server");
+    return (await res.json()) as AgentMcpServerView[];
+  }
+
+  /** POST /api/agents/:id/mcp/:name/probe — 真连一次（测试连接，回工具清单） */
+  async probeMcpServer(agentId: string, name: string): Promise<McpProbeResult> {
+    const res = await fetch(`${this.baseUrl}/api/agents/${encodeURIComponent(agentId)}/mcp/${encodeURIComponent(name)}/probe`, { method: "POST" });
+    if (!res.ok) throw await this.toApiError(res, "Failed to probe MCP server");
+    return (await res.json()) as McpProbeResult;
+  }
   // ──────────────────────────────────────────────
   // 任务池认领（P3-1：opt-in claim_policy=pool；默认点名派发不变）
   // ──────────────────────────────────────────────

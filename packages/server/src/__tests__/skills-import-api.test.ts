@@ -218,7 +218,7 @@ describe("POST /api/skills/import — url", () => {
     expect(body.source.sha256).toBe(hashSkillContent(skillMarkdown("url-skill", "URL 导入")));
   });
 
-  test("拒绝非 https / 非白名单域名", async () => {
+  test("拒绝非 https / 非白名单域名（文案附扩白名单指引）", async () => {
     const http = await app.request(
       "/import",
       json({ type: "url", url: "http://raw.githubusercontent.com/o/r/main/x.md" }),
@@ -229,7 +229,36 @@ describe("POST /api/skills/import — url", () => {
       json({ type: "url", url: "https://evil.example.com/x.md" }),
     );
     expect(host.status).toBe(400);
+    const msg = ((await host.json()) as { error?: { message?: string } }).error?.message ?? "";
+    expect(msg).toContain("FENG_URL_IMPORT_HOSTS");
     expect(fetchCalls).toHaveLength(0);
+  });
+
+  test("FENG_URL_IMPORT_HOSTS 追加域名 → 导入放行（逗号分隔合并）", async () => {
+    const extended = createSkillRoutes({
+      workdir,
+      teamDir,
+      env: { FENG_URL_IMPORT_HOSTS: "extra.example.com, cdn.example.org" },
+      mounts,
+      fetchImpl: (input, init) => fetchImpl(input, init),
+    });
+    const res = await extended.request(
+      "/import",
+      json({ type: "url", url: "https://extra.example.com/skills/ok.md" }),
+    );
+    expect(res.status).toBe(201);
+    expect(fetchCalls).toHaveLength(1);
+    // 追加不影响缺省名单（onConflict=skip 避开同名冲突，聚焦白名单口径）
+    const stillOk = await extended.request(
+      "/import",
+      json({ type: "url", url: "https://raw.githubusercontent.com/o/r/main/skill.md", onConflict: "skip" }),
+    );
+    expect(stillOk.status).toBe(200);
+    const stillDenied = await extended.request(
+      "/import",
+      json({ type: "url", url: "https://evil.example.com/x.md" }),
+    );
+    expect(stillDenied.status).toBe(400);
   });
 
   test("重定向后最终 host 不在白名单 → 拒绝（SSRF 兜底）", async () => {

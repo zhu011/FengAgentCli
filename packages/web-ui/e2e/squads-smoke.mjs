@@ -75,6 +75,21 @@ const check = (n, ok) => { console.log((ok ? "PASS " : "FAIL ") + n); ok ? passe
 try {
   await waitReady();
 
+  // ⓪ 上手优化：空智能体时建队表单给「先去创建智能体」提示 + 跳转（ KG 上手优化条目 5）
+  {
+    const browser0 = await chromium.launch();
+    const page0 = await browser0.newPage({ viewport: { width: 1280, height: 900 } });
+    await page0.goto(`${BASE}/?view=teams&sub=squads`, { waitUntil: "domcontentloaded" });
+    await page0.locator('button', { hasText: "建小队" }).click();
+    await page0.waitForSelector('[data-testid="squad-create-form"]', { timeout: 8000 });
+    await page0.waitForSelector('[data-testid="squad-create-no-agents"]', { timeout: 8000 });
+    await page0.locator('[data-testid="squad-create-no-agents"] button', { hasText: "先去创建智能体" }).click();
+    await page0.waitForSelector('button:has-text("创建智能体")', { timeout: 8000 });
+    check("⓪ 空智能体建队提示 + 一键跳「智能体」子页（URL 同步 sub=agents）",
+      page0.url().includes("sub=agents"));
+    await browser0.close();
+  }
+
   // 准备 runtime + agent（fake ACP，同 DSH 测试手法）
   const rtAdd = await api.call("/api/runtimes", "POST", {
     name: "fake", command: process.execPath, args: [FIXTURE], protocol: "acp", probe: true,

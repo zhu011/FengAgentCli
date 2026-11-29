@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import type { ApiClient } from "../api/client.ts";
 import { AgentsMock, type AgentSource } from "../api/agents-mock.ts";
+import { McpPane } from "./mcp-pane.tsx";
 import type {
   AgentCard,
   AgentDetail,
@@ -758,16 +759,8 @@ function AgentConfigPane({
       {/* skill 挂载管理（P1：添加/启停/卸载；卸载只删关系不删内容） */}
       <AgentSkillMountsPane agentId={detail.id} client={client} />
 
-      {/* mcp 挂载（只读；MCP 集成在 P3 开放） */}
-      <div className="ag-form__row">
-        <label className="ag-form__label">MCP（挂载管理在 P3 开放）</label>
-        <div className="ag-runtime-card__chips">
-          {detail.mcp.map((m) => (
-            <span key={m} className="ag-chip">mcp · {m}</span>
-          ))}
-          {detail.mcp.length === 0 && <span className="ag-chip ag-chip--muted">（无）</span>}
-        </div>
-      </div>
+      {/* MCP server 配置管理（P3-2：列表/增删/启停/测试连接） */}
+      <McpPane client={client} agentId={detail.id} />
     </div>
   );
 }

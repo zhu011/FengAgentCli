@@ -715,6 +715,62 @@ export interface ClaimableTask {
   createdAt: string;
 }
 
+/* ─── P3-2：agent 的 MCP server 配置（/api/agents/:id/mcp） ── */
+
+/** MCP server 对外视图（敏感值只回 key 名，不回值） */
+export interface AgentMcpServerView {
+  name: string;
+  type: "stdio" | "sse";
+  enabled: boolean;
+  /** stdio：可执行文件；sse：URL */
+  target: string;
+  args: string[];
+  /** 有值的 env key（值不泄漏） */
+  envKeys: string[];
+  /** 有值的 header key（值不泄漏） */
+  headerKeys: string[];
+  timeout?: number;
+  description?: string;
+  /** 是否在 config.mcp（启用挂载名单）里 */
+  mounted: boolean;
+  updatedAt: string;
+}
+
+/** stdio 型 MCP server 配置（写入载荷） */
+export interface McpStdioInput {
+  type: "stdio";
+  command: string;
+  args?: string[];
+  /** 敏感值可传 "****" 表示沿用旧值 */
+  env?: Record<string, string>;
+  cwd?: string;
+  timeout?: number;
+  enabled?: boolean;
+  description?: string;
+}
+
+/** sse 型 MCP server 配置（写入载荷） */
+export interface McpSseInput {
+  type: "sse";
+  url: string;
+  /** 敏感值可传 "****" 表示沿用旧值 */
+  headers?: Record<string, string>;
+  timeout?: number;
+  enabled?: boolean;
+  description?: string;
+}
+
+export type McpServerInput = McpStdioInput | McpSseInput;
+
+/** 测试连接结果（POST /api/agents/:id/mcp/:name/probe） */
+export interface McpProbeResult {
+  name: string;
+  status: "connected" | "error";
+  toolCount: number;
+  tools: string[];
+  error?: string;
+}
+
 /** P3-1：池视图条目（GET /api/agent-tasks?pool=1：含已被认领/租约态） */
 export interface PoolTask extends ClaimableTask {
   /** 认领人（claimed/dispatched/running 才有） */
