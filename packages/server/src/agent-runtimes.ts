@@ -584,12 +584,12 @@ export class AgentRuntimeRegistry {
       promptTimeoutMs: this.probeTimeoutMs,
       ...(entry.env ? { env: entry.env } : {}),
       ...(entry.args ? { extraArgs: entry.args } : {}),
-      onLog: (level, message) => {
-        // 探测阶段的子进程日志：ERROR 降成 WARN。探测结果本身由 probe() 汇总成
-        // 一条（成功 INFO / 失败 WARN），子进程的原始 ERROR 会让新用户以为
-        // 「启动就报错」（#4）；原始细节仍保留在日志里，便于排查。
-        const mapped = level === "error" ? "warn" : level;
-        log[mapped]("probe", `${entry.name}: ${message}`);
+      onLog: (_level, message) => {
+        // 探测阶段的子进程日志一律降成 INFO：探测结果由 probe() 汇总成一条
+        // （成功 INFO / 失败 WARN），子进程的原始 ERROR/WARN（如「无法解析的
+        // 协议帧」）会让新用户以为「启动就报错」，且失败路径会与汇总 WARN 重复
+        // （#4）；原始细节仍保留在日志里，便于排查。
+        log.info("probe", `${entry.name}: ${message}`);
       },
     });
     try {
