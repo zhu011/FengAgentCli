@@ -237,6 +237,18 @@ export async function main(argv: string[]): Promise<void> {
   }
 
   // TUI 交互模式
+  //
+  // `exitOnCtrlC: false` 是有意的（#3「问问题直接中断」）：Ink 默认把 Ctrl+C
+  // 当成「退出整个应用」，会在 App 自己的中断逻辑之前就卸载整棵 TUI ——
+  // 生成中按 Ctrl+C 想「停这一轮」，结果整个 CLI 退出。关掉它，Ctrl+C 的语义
+  // 交给 App：运行中 = 中断本轮并回 idle；空闲 = 退出（见 app.tsx useInput）。
+  //
+  // 同理，漏网的 Promise 拒绝也不该让界面直接消失（Bun 默认会结束进程）：
+  // 记一行原因，TUI 继续跑（用户还能继续提问 / 退出）。
+  process.on("unhandledRejection", (reason: unknown) => {
+    const message = reason instanceof Error ? reason.message : String(reason);
+    process.stderr.write(`[fengagent] 未处理的异步错误（界面继续运行）: ${message}\n`);
+  });
   const instance = render(
     React.createElement(App, {
       agent,
@@ -248,6 +260,7 @@ export async function main(argv: string[]): Promise<void> {
         instance.unmount();
       },
     }),
+    { exitOnCtrlC: false },
   );
 
   // 保持进程运行（Ink render 已经接管了终端）

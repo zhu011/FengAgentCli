@@ -359,11 +359,20 @@ export function App({
             break;
           }
 
-          handleAgentEvent(event, {
-            setUi,
-            setMessages,
-            session,
-          });
+          // 单个事件处理失败不该掀掉整个 TUI（#3「问问题直接中断」）：
+          // 这里抛出去会让 handleSubmit 的 Promise 拒绝，Bun 视作未处理拒绝
+          // 直接结束进程 —— 表现就是「刚提问，界面直接没了」。
+          try {
+            handleAgentEvent(event, {
+              setUi,
+              setMessages,
+              session,
+            });
+          } catch (err) {
+            addSystemMessage(
+              `事件处理失败（已跳过）: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
 
         // 运行结束 — 更新最终状态
@@ -390,7 +399,7 @@ export function App({
     [agent, session, model, ui.status, exit, onExit, addSystemMessage, stdoutStream, requestPermission, mcpResult],
   );
 
-  /** Ctrl+C 退出 / Ctrl+D 中断运行 / Ctrl+O 切换工具卡详情 */
+  /** Ctrl+C 退出 / Ctrl+C·Esc 中断运行 / Ctrl+O 切换工具卡详情 */
   useInput((input, key) => {
     if (key.ctrl && input === "c") {
       if (ui.status === "running") {
@@ -408,6 +417,19 @@ export function App({
         onExit();
         exit();
       }
+    }
+    // Esc — 生成中中断本轮（与输入框「生成中，Esc 中断」提示一致）。
+    // 空闲时 Esc 留给输入框关补全面板，这里不处理。
+    if (key.escape && ui.status === "running") {
+      abortRef.current = true;
+      clearPermission();
+      addSystemMessage("已中断当前运行（Esc）。");
+      setUi((prev) => ({
+        ...prev,
+        status: "idle",
+        streamingText: "",
+        toolCalls: [],
+      }));
     }
     // Ctrl+O — 工具卡 详情/折叠 切换（T1）
     if (key.ctrl && input === "o") {
@@ -568,13 +590,21 @@ function handleAgentEvent(
   const { setUi } = ctx;
 
   switch (event.type) {
-    case "session-start":
+    case "session-start": {
+      // 在交给 setState **之前**把字段取出来并校验：React 的 updater 是渲染期
+      // 执行的，它里面抛错会直接掀掉整棵树（#3「提问直接中断」）。在这里抛，
+      // 由外层 handleSubmit 的 try/catch 降级成一条系统消息。
+      const tokenCount = (event.session as Session | undefined)?.tokenCount;
+      if (typeof tokenCount !== "number") {
+        throw new Error("session-start 事件缺少 session.tokenCount");
+      }
       // 更新会话信息
       setUi((prev) => ({
         ...prev,
-        tokenCount: event.session.tokenCount,
+        tokenCount,
       }));
       break;
+    }
 
     case "message-start":
       setUi((prev) => ({
@@ -613,16 +643,19 @@ function handleAgentEvent(
       }));
       break;
 
-    case "tool-call-result":
+    case "tool-call-result": {
+      const result = event.result as { content: string; isError?: boolean } | undefined;
+      if (!result || typeof result.content !== "string") {
+        throw new Error("tool-call-result 事件缺少 result.content");
+      }
       setUi((prev) => ({
         ...prev,
         toolCalls: prev.toolCalls.map((tc) =>
-          tc.id === event.toolUseId
-            ? { ...tc, result: { content: event.result.content, isError: event.result.isError } }
-            : tc,
+          tc.id === event.toolUseId ? { ...tc, result } : tc,
         ),
       }));
       break;
+    }
 
     case "message-end":
       // 流式文本已完成，将在 setMessages 中更新

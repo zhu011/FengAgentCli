@@ -884,7 +884,12 @@ export function ChatView({
   verboseTools = false,
 }: ChatViewProps): React.ReactElement {
   const { stdout } = useStdout();
-  const { stdin } = useStdin();
+  const { internal_eventEmitter } = useStdin() as unknown as {
+    internal_eventEmitter?: {
+      on: (event: "input", listener: (data: string) => void) => void;
+      off: (event: "input", listener: (data: string) => void) => void;
+    };
+  };
   const columns = stdout.columns ?? 80;
 
   const viewportRef = useRef<DOMElement | null>(null);
@@ -894,8 +899,16 @@ export function ChatView({
 
   // 启用鼠标滚轮追踪（SGR 1006）：滚轮事件经 useInput 原始输入到达。
   // 仅在真实 TTY 下启用（ink-testing-library 的伪 stdin 不启用，避免污染测试输出）。
+  //
+  // 注意（#3）：开了鼠标上报，终端会把**点击/松开/滚轮**都变成 `ESC[<b;x;yM/m`
+  // 混进 stdin —— 消费方必须过滤（见 `input.tsx` 的 sanitizeKeyInput）。另外：
+  // - Windows Terminal / ConPTY 支持 1006（SGR）；旧 conhost 只认 X10（`ESC[M`+3 字节），
+  //   所以过滤要兼容两种形态；
+  // - 鼠标上报会抢走终端的文本选择（Windows Terminal 里按住 Shift 拖选仍可用）；
+  // - 需要原生选择/复制时设 `FENG_TUI_MOUSE=0` 关掉滚轮上报（滚轮交回终端回滚）。
   useEffect(() => {
     if (!process.stdin.isTTY) return;
+    if (process.env.FENG_TUI_MOUSE === "0") return;
     stdout.write("\x1b[?1000h\x1b[?1006h");
     return () => {
       stdout.write("\x1b[?1000l\x1b[?1006l");
@@ -937,12 +950,17 @@ export function ChatView({
     }
   });
 
-  // Home/End 直接监听原始 stdin（Ink 的 key 对象不暴露 home/end 标志，
-  // 且会把 \x1b[H 解析成 name='home' 后把 input 置空，因此需绕过 useInput）
+  // Home/End：Ink 5 的 parseKeypress 认得 home/end，但 useInput 的 `Key` 对象
+  // 没有映射这两个（input 还会被清空），所以只能听 Ink 自己的原始输入事件。
+  //
+  // 早期版本直接在 `stdin` 上再挂一个 `data` 监听，那会和 Ink 内部的
+  // `readable` 消费抢同一批字节（Node 流同时有 data/readable 消费者时行为不确定），
+  // Windows/Bun 下偶发吞键（回车丢失 → 看起来像「提问被打断」）。
+  // 这里改用 Ink 的 internal_eventEmitter：数据只被 Ink 读一次，我们只是旁听。
   useEffect(() => {
-    if (!stdin) return;
-    const onData = (data: Buffer) => {
-      const s = data.toString();
+    if (!internal_eventEmitter) return;
+    const onRawInput = (data: string): void => {
+      const s = String(data);
       if (s === "\x1b[H" || s === "\x1b[1~") {
         stickRef.current = false;
         setScrollTop(0); // Home — 跳到对话最顶端
@@ -951,11 +969,11 @@ export function ChatView({
         setScrollTop(maxScroll); // End — 跳回最底并恢复贴底
       }
     };
-    stdin.on("data", onData);
+    internal_eventEmitter.on("input", onRawInput);
     return () => {
-      stdin.off("data", onData);
+      internal_eventEmitter.off("input", onRawInput);
     };
-  }, [stdin, maxScroll]);
+  }, [internal_eventEmitter, maxScroll]);
 
   const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScroll);
   const windowStart = clampedScrollTop;
@@ -994,7 +1012,8 @@ export function ChatView({
     return { first, last, belowLines };
   }, [blocks, windowStart, contentEnd, totalHeight]);
 
-  // PgUp/PgDn 翻阅历史 + 鼠标滚轮滚动（兼容 Windows/Bun 下未解析的原始转义序列）
+  // PgUp/PgDn 翻阅历史 + 鼠标滚轮滚动（Home/End 见上面的原始输入旁听）
+  // （兼容 Windows/Bun 下未解析的原始转义序列）
   useInput((input, key) => {
     // Ink 会把原始输入去掉前导 ESC（如 \x1b[5~ → [5~），两种形态都兼容
     const isPageUp =

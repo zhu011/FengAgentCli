@@ -39,6 +39,55 @@ const MAX_DISPLAY_LINES = 5;
 const MAX_DISPLAY_CHARS = 400;
 
 /**
+ * 过滤「不是文字」的键盘输入（#3 终端乱码）。
+ *
+ * 背景：`ChatView` 为了支持滚轮开了鼠标上报（`ESC[?1000h` + `ESC[?1006h`），
+ * 于是**每一次点击/滚轮/松开**都会以 SGR 序列进来：
+ *
+ *   `ESC[<0;113;4M`（按下）/ `ESC[<0;113;4m`（松开）/ `ESC[<64;10;5M`（滚轮）
+ *
+ * Ink 的 `useInput` 把这串东西当普通文本交给所有订阅者（`input="[<0;113;4M"`、
+ * `key.meta=false`），旧代码只滤 `ESC[A-D`，于是整串被塞进输入框、随后被当成
+ * 问题发给模型 —— 就是用户看到的 `[<0;113;4M` 乱码。
+ *
+ * 这里统一剥掉：SGR/X10 鼠标、CSI（方向键/PgUp/F 键/焦点事件）、SS3、OSC、
+ * 括号粘贴标记，以及残留控制字符；只返回真正该进入输入框的可打印文本。
+ *
+ * @param input - `useInput` 回调里的原始 input（可能已被 Ink 去掉前导 ESC）
+ * @returns 可打印文本；整串都是控制序列时返回空串
+ */
+export function sanitizeKeyInput(input: string): string {
+  if (input === "") return "";
+
+  // Ink 已剥掉前导 ESC 的常见形态：整串就是一条鼠标事件
+  if (/^\[<\d+;\d+;\d+[Mm]$/.test(input)) return "";
+  // X10 鼠标（旧 conhost）：ESC[M + 3 字节（含空格/控制字符）
+  if (/^\[M[\s\S]{0,3}$/.test(input)) return "";
+  // Ink 剥掉 ESC 后的功能键：PgUp/PgDn/Home/End/F 键（`[5~` / `[1~`）、
+  // Home/End（`[H` / `[F`）、Shift+Tab（`[Z`）、焦点事件（`[I` / `[O`）
+  if (/^\[\d+(?:;\d+)*~$/.test(input)) return "";
+  if (/^\[[HFZIO]$/.test(input)) return "";
+
+  const stripped = input
+    // X10 鼠标：ESC [ M + 3 字节（含空格/控制字符），必须整块吃掉，否则残 3 字节
+    .replace(/\x1b\[M[\s\S]{3}/g, "")
+    // OSC（标题/超链接）：ESC ] ... BEL 或 ESC \
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    // CSI：ESC [ 参数 中间字节 终止字节（含 SGR 鼠标 ESC[<...M、ESC[200~）
+    .replace(/\x1b\[[0-9;:?<>=]*[ -/]*[@-~]/g, "")
+    // SS3：ESC O x（F1-F4 / 应用键盘模式的方向键）
+    .replace(/\x1bO[0-9;]*[@-~]/g, "")
+    // 其它双字节 ESC 序列
+    .replace(/\x1b[@-_]/g, "")
+    // 少了前导 ESC 的鼠标/粘贴残留（Ink 分块解析时会出现）
+    .replace(/\[<\d+;\d+;\d+[Mm]/g, "")
+    .replace(/\[(?:200|201)~/g, "");
+
+  // 控制字符（保留可打印字符与空格）；Tab 等不应进入单行输入
+  return stripped.replace(/[\x00-\x1f\x7f]/g, "");
+}
+
+/**
  * 计算输入框的显示文本（只影响显示，`value` 本身始终是完整内容）。
  *
  * `/skill <name>` 会把技能 prompt（12~20 行）灌进输入框，原样铺开会把对话区
@@ -374,9 +423,9 @@ export function Input({
       return;
     }
 
-    // 追加可打印字符（过滤转义序列）；任何编辑都退出历史浏览回到草稿态
-    if (input && input.length > 0 && input !== "\x1b") {
-      const cleanInput = input.replace(/\x1b\[[A-D]/g, "");
+    // 追加可打印字符（过滤转义序列：鼠标 / 方向键 / PgUp 等）
+    if (input && input.length > 0) {
+      const cleanInput = sanitizeKeyInput(input);
       if (!cleanInput) return;
 
       setValue((prev) => prev + cleanInput);

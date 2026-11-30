@@ -430,8 +430,15 @@ export function RuntimeLibraryView({
             <div key={r.name} className="ag-runtime-card" data-testid="runtime-card" data-runtime-name={r.name}>
               <div className="ag-runtime-card__head">
                 <span className="ag-runtime-card__name">{r.name}</span>
+                {r.optional ? <span className="ag-chip ag-chip--muted">可选</span> : null}
                 <span
-                  className={`ag-dot ag-dot--${r.probeStatus === "ok" ? "ok" : r.probeStatus === "unreachable" ? "error" : "muted"}`}
+                  className={`ag-dot ag-dot--${
+                    r.probeStatus === "ok"
+                      ? "ok"
+                      : r.probeStatus === "unreachable" && !r.optional
+                        ? "error"
+                        : "muted"
+                  }`}
                   title={r.probeError ?? r.probeStatus}
                 />
               </div>
@@ -440,7 +447,11 @@ export function RuntimeLibraryView({
               </div>
               <code className="ag-runtime-card__cmd">{r.command}</code>
               {r.probeStatus === "unreachable" && r.probeError ? (
-                <div className="ag-runtime-card__meta" style={{ color: "var(--error, #e06c75)" }} title={r.probeError}>
+                <div
+                  className="ag-runtime-card__meta"
+                  style={{ color: r.optional ? "var(--muted, #8a8f98)" : "var(--error, #e06c75)" }}
+                  title={r.probeError}
+                >
                   {r.probeError.length > 60 ? `${r.probeError.slice(0, 60)}…` : r.probeError}
                 </div>
               ) : null}

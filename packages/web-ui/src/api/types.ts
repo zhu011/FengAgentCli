@@ -524,6 +524,8 @@ export interface RuntimeInfo {
   probeStatus: "ok" | "unreachable" | "unprobed";
   probeError?: string;
   probedAt?: string;
+  /** 预置可选运行时：没装是正常状态（卡片显示「未安装（可选）」而不是报错） */
+  optional?: boolean;
   /** 是否启用 */
   enabled: boolean;
   /** 最近 24h 任务数 */

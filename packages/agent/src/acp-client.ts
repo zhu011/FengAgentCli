@@ -229,6 +229,15 @@ export class AcpClient {
   private exited = false;
   private exitPromise: Promise<void>;
   private handshake: AcpHandshake | null = null;
+  /**
+   * spawn 失败原因（ENOENT / EACCES…）。
+   *
+   * 保留它是因为「进程起不来」和「起来了但握手失败」在 reject 信息里长得一样
+   * （都是 `ACP 目标不可用（进程已退出）`），上层无法区分「没装」和「装了但坏了」
+   * —— #4 的启动日志误报就是这么来的。带上原因后 classifyProbeError 能归类成
+   * `command_not_found` / `spawn_failed`。
+   */
+  private spawnError: string | null = null;
 
   constructor(options: AcpClientOptions) {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 120_000;
@@ -251,6 +260,7 @@ export class AcpClient {
       };
       this.child.once("exit", settle);
       this.child.once("error", (err) => {
+        this.spawnError = err.message;
         this.onLog("error", `spawn 失败: ${err.message}`);
         settle();
       });
@@ -625,7 +635,8 @@ export class AcpClient {
   private unavailableMessage(reason: string): string {
     const tail = this.stderrTail();
     const suffix = tail === "" ? "" : `；stderr: ${tail}`;
-    return `ACP 目标不可用（${reason}）${suffix}`;
+    const spawn = this.spawnError === null ? "" : `；spawn: ${this.spawnError}`;
+    return `ACP 目标不可用（${reason}）${suffix}${spawn}`;
   }
 }
 

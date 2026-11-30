@@ -4,6 +4,56 @@ FengAgentCli 的所有重要变更均记录在此文件中。
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，项目遵循[语义化版本](https://semver.org/spec/v2.0.0.html)。
 
+## [Unreleased] — 新用户启动探测降噪（#4）+ TUI 鼠标乱码 / 提问中断（#3）
+
+### 修复
+
+- **未安装的运行时不再刷 ERROR/WARN（#4 新用户启动日志报错）** — 默认注册表的
+  fengagent / dsh / kimi / claude 是**预置可选**条目，新用户一个都没装是常态；
+  旧实现每个都 spawn 一次，于是每次启动都有 3 条
+  `[ERROR] … spawn 失败: Executable not found in $PATH` + 3 条
+  `[WARN] … 不可达(handshake_failed)`。现在（`packages/server/src/agent-runtimes.ts`）：
+  - 探测前先做 PATH 存在性检查，命令找不到就**不 spawn**，直接归类
+    `command_not_found`；预置可选条目只记一条 INFO「未检测到 X 运行时（可选）」，
+    卡片显示「未安装（可选）」；
+  - 用户显式配置过（加过 / 改过 command·args·env·protocol）的条目仍按 WARN
+    报真问题，原因里带「改成绝对路径」的可行动提示；老 `runtimes.json`
+    升级时按 name+command 自动补可选标记；
+  - `AcpClient` 把 spawn 失败原因带进 `ACP 目标不可用(…)`（此前被吞掉，
+    导致「没装」被误判成「握手失败」）；探测期子进程 ERROR 降为 WARN；
+  - 启动探测结束后汇总一条 INFO：可用 N / 未安装 M（可选）/ 异常 K。
+
+- **TUI 鼠标事件不再漏进输入框（#3 终端乱码）** — `ChatView` 为滚轮开了鼠标上报
+  （`ESC[?1000h` + `ESC[?1006h`），点击/松开/滚轮都会以 `ESC[<b;x;yM/m` 进
+  stdin；Ink 把这串当普通输入交给所有 `useInput` 订阅者，输入框只滤 `ESC[A-D`，
+  于是 `[<0;113;4M` 被写进草稿并当成问题发出去。新增
+  `sanitizeKeyInput()`（`packages/cli/src/tui/input.tsx`）统一剥掉 SGR/X10
+  鼠标、CSI/SS3、OSC、括号粘贴标记与控制字符；`FENG_TUI_MOUSE=0` 可整体关掉
+  鼠标上报（恢复终端原生选择/复制）。
+
+- **提问后不再「直接中断」（#3）** —
+  ① Ink 默认 `exitOnCtrlC: true` 会抢先卸载整棵 TUI，App 里「运行中 Ctrl+C =
+  中断本轮」的分支根本轮不到；改为 `render(..., { exitOnCtrlC: false })`，
+  Ctrl+C / Esc 只中断本轮并回 idle，空闲时 Ctrl+C 才退出（与「生成中，Esc 中断」
+  提示一致）；
+  ② 事件字段异常会让 `setUi` 的 updater 在渲染期抛错、整棵树被 Ink 错误边界
+  卸载（实测可复现「提问→界面变错误屏」）；`handleAgentEvent` 改为在进
+  `setState` 之前校验字段，单个坏事件降级为一条系统消息，不再掀掉 TUI；
+  ③ 去掉 `ChatView` 直接挂 `stdin.on("data")` 的 Home/End 兜底（与 Ink 的
+  `readable` 抢同一批字节，Windows/Bun 下偶发吞键），改用 Ink 的
+  internal `input` 事件旁听；④ 补 `unhandledRejection` 兜底，漏网异步错误不再
+  让 CLI 直接退出。
+
+### 测试
+
+- `packages/server/src/__tests__/runtime-probe-noise.test.ts`：可选未安装不 spawn、
+  无 ERROR/WARN 只有 INFO；显式配置缺失仍 WARN 且给绝对路径提示；改连接参数
+  清掉可选标记；老 runtimes.json 迁移；spawn 原因透传后归类为
+  `command_not_found`。
+- `packages/cli/src/__tests__/tui-input-noise.test.tsx`：SGR/X10 鼠标、方向键、
+  PgUp、括号粘贴的过滤（含「点击 → 打字 → 回车」端到端提交内容）；生成中
+  Esc / Ctrl+C 只中断本轮不退出；坏事件只出一条系统消息。
+
 ## [Unreleased] — bash 工具方言统一（PowerShell）+ 工具失败日志不再触发宿主误分类
 
 ### 修复

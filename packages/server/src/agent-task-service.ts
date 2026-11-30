@@ -385,9 +385,24 @@ export class AgentTaskService {
     }
     if (options.autoProbe ?? true) {
       // 后台探测一次，让 Agents 页首屏就有探测结果；失败不影响服务可用性。
-      void this.registry.probeAll(this.taskCounts()).catch((err: unknown) => {
-        log.warn("probe", `启动探测失败: ${err instanceof Error ? err.message : String(err)}`);
-      });
+      // 只汇总成**一条** INFO：新用户一个可选运行时都没装是常态，不该刷一屏
+      // ERROR/WARN（#4「新用户启动日志报错」）。单个 runtime 的细节在 probe() 里。
+      void this.registry
+        .probeAll(this.taskCounts())
+        .then((infos) => {
+          const ok = infos.filter((info) => info.probeStatus === "ok").length;
+          const optionalMissing = infos.filter(
+            (info) => info.optional === true && info.probeErrorCode === "command_not_found",
+          ).length;
+          const failed = infos.length - ok - optionalMissing;
+          log.info(
+            "probe",
+            `启动探测完成：可用 ${ok} / 未安装 ${optionalMissing}（可选）/ 异常 ${failed}，共 ${infos.length}`,
+          );
+        })
+        .catch((err: unknown) => {
+          log.warn("probe", `启动探测失败: ${err instanceof Error ? err.message : String(err)}`);
+        });
     }
   }
 

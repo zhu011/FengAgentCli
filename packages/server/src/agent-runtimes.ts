@@ -52,6 +52,14 @@ export interface RuntimeEntry {
   permissionPolicy?: "allow" | "deny";
   /** 是否可被派发（关掉只影响新任务，不动历史） */
   enabled: boolean;
+  /**
+   * 预置的可选运行时：**没装是正常状态，不是故障**。
+   *
+   * 默认注册表里的 fengagent / dsh / kimi / claude 都属于这一类 —— 新用户
+   * 通常一个都没装，启动探测不该为此刷 ERROR/WARN。用户显式改过连接参数
+   * （command / args / env / protocol）后这个标记会被清掉：那时连不上就是真故障。
+   */
+  optional?: boolean;
 }
 
 /** 探测结果（内存缓存 + 落盘） */
@@ -85,6 +93,8 @@ export interface RuntimeInfo {
   probedAt?: string;
   enabled: boolean;
   recentTaskCount: number;
+  /** 预置可选运行时（没装是正常状态；卡片据此显示「未安装（可选）」） */
+  optional?: boolean;
 }
 
 /**
@@ -179,11 +189,12 @@ export interface RuntimeCandidateProbeFailure {
 
 /** 默认注册表：本机能直接派发的三个（装了哪个就探到哪个） */
 export const DEFAULT_RUNTIME_ENTRIES: readonly RuntimeEntry[] = [
-  { name: "fengagent", command: "fengagent", args: ["acp"], enabled: true },
-  { name: "dsh", command: "dsh-acp", args: ["acp"], enabled: true },
-  { name: "kimi", command: "kimi", args: ["acp"], enabled: true },
+  // `optional: true` —— 预置清单，装不装取决于用户；没装不该在启动日志里报错。
+  { name: "fengagent", command: "fengagent", args: ["acp"], enabled: true, optional: true },
+  { name: "dsh", command: "dsh-acp", args: ["acp"], enabled: true, optional: true },
+  { name: "kimi", command: "kimi", args: ["acp"], enabled: true, optional: true },
   // claude 不是 ACP：走 `claude -p --output-format stream-json`（见 claude-client.ts）
-  { name: "claude", command: "claude", protocol: "claude-stream-json", enabled: true },
+  { name: "claude", command: "claude", protocol: "claude-stream-json", enabled: true, optional: true },
 ];
 
 /** 注册表选项 */
@@ -243,7 +254,10 @@ export class AgentRuntimeRegistry {
     this.probeImpl = options.probe ?? ((entry) => this.spawnProbe(entry));
 
     const persisted = options.entries === undefined ? this.loadPersisted() : null;
-    const entries = options.entries ?? persisted?.runtimes ?? [...DEFAULT_RUNTIME_ENTRIES];
+    const entries = [...(options.entries ?? persisted?.runtimes ?? DEFAULT_RUNTIME_ENTRIES)];
+    // 老版本落盘的 runtimes.json 里没有 `optional`：命令与预置默认条目一致的，
+    // 升级后补上标记 —— 否则老用户（默认条目已写进 json）仍会被「没装」刷屏。
+    if (persisted !== null) markPresetOptional(entries);
     for (const entry of entries) {
       // ACP 缺省参数是 ["acp"]；claude 这类一次性协议自己拼参数，别塞 "acp"
       this.entriesByName.set(entry.name, {
@@ -393,6 +407,9 @@ export class AgentRuntimeRegistry {
     }
 
     if (connectionChanged) this.probes.delete(name);
+    // 用户显式改过连接参数 → 这条运行时不再是「预置可选」：后面再连不上就是
+    // 真故障，要按 WARN 报出来（#4 的「未配置 vs 配置了但连不上」分界）。
+    if (connectionChanged) delete merged.optional;
     this.entriesByName.set(name, merged);
     this.save();
     return this.list();
@@ -464,6 +481,15 @@ export class AgentRuntimeRegistry {
    * 失败不抛错：结果落缓存并回在卡片的 `probeError` / `probeErrorCode` 上
    * —— 列表页要显示「不可达 + 为什么」，不能因为一个 runtime 挂掉整页报错。
    *
+   * **「没装」不是「坏了」**（#4：新用户启动日志被 ERROR/WARN 刷屏）：
+   * 1. 探测前先做一次 `PATH` 存在性检查，找不到命令就直接归类成
+   *    `command_not_found`，**根本不 spawn** —— 也就不再有子进程那条
+   *    `spawn 失败: Executable not found` 的 ERROR；
+   * 2. 预置可选运行时（{@link RuntimeEntry.optional}）没装只记一条 INFO；
+   *    用户自己加/改过的运行时找不到命令才 WARN（那是真配置问题）；
+   * 3. 走完 spawn 仍失败的（命令在但起不来 / 握手失败 / 超时 / 缺凭据）
+   *    统一一条 WARN，带上可行动的原因。
+   *
    * @param name - 注册名
    * @param taskCount - 卡片上显示的近 24h 任务数
    */
@@ -472,24 +498,42 @@ export class AgentRuntimeRegistry {
     if (!entry) {
       throw new RuntimeRegistryError("not_found", `未注册的 runtime: ${name}`);
     }
-    try {
-      const result = await this.executeProbe(entry);
-      this.probes.set(name, {
-        status: "ok",
-        agentName: result.agentName,
-        agentVersion: result.agentVersion,
-        capabilities: result.capabilities,
-        probedAt: result.probedAt,
-      });
-    } catch (err) {
-      const failure = classifyProbeError(err);
+    if (resolveExecutable(entry.command) === null) {
+      // 连命令都找不到：不 spawn，直接给结论（省掉一次注定失败的握手 + 两条日志）
       this.probes.set(name, {
         status: "unreachable",
-        error: failure.message.slice(0, 500),
-        errorCode: failure.code,
+        error: missingCommandMessage(entry),
+        errorCode: "command_not_found",
         probedAt: new Date(this.now()).toISOString(),
       });
-      log.warn("probe", `${name} 不可达(${failure.code}): ${failure.message.slice(0, 200)}`);
+      if (entry.optional === true) {
+        log.info("probe", `未检测到 ${name} 运行时（可选，已跳过）：PATH 里没有 ${entry.command}`);
+      } else {
+        log.warn(
+          "probe",
+          `${name} 不可达(command_not_found): 配置的命令 ${entry.command} 在 PATH 里找不到`,
+        );
+      }
+    } else {
+      try {
+        const result = await this.executeProbe(entry);
+        this.probes.set(name, {
+          status: "ok",
+          agentName: result.agentName,
+          agentVersion: result.agentVersion,
+          capabilities: result.capabilities,
+          probedAt: result.probedAt,
+        });
+      } catch (err) {
+        const failure = classifyProbeError(err);
+        this.probes.set(name, {
+          status: "unreachable",
+          error: failure.message.slice(0, 500),
+          errorCode: failure.code,
+          probedAt: new Date(this.now()).toISOString(),
+        });
+        log.warn("probe", `${name} 不可达(${failure.code}): ${failure.message.slice(0, 200)}`);
+      }
     }
     try {
       this.save();
@@ -540,7 +584,13 @@ export class AgentRuntimeRegistry {
       promptTimeoutMs: this.probeTimeoutMs,
       ...(entry.env ? { env: entry.env } : {}),
       ...(entry.args ? { extraArgs: entry.args } : {}),
-      onLog: (level, message) => log[level]("probe", `${entry.name}: ${message}`),
+      onLog: (level, message) => {
+        // 探测阶段的子进程日志：ERROR 降成 WARN。探测结果本身由 probe() 汇总成
+        // 一条（成功 INFO / 失败 WARN），子进程的原始 ERROR 会让新用户以为
+        // 「启动就报错」（#4）；原始细节仍保留在日志里，便于排查。
+        const mapped = level === "error" ? "warn" : level;
+        log[mapped]("probe", `${entry.name}: ${message}`);
+      },
     });
     try {
       const handshake = await driver.initialize();
@@ -594,6 +644,7 @@ export class AgentRuntimeRegistry {
       protocol: entry.protocol ?? "acp",
       ...(entry.env === undefined ? {} : { env: { ...entry.env } }),
       enabled: entry.enabled,
+      ...(entry.optional === true ? { optional: true } : {}),
       recentTaskCount,
     };
     if (!probe) {
@@ -831,6 +882,40 @@ function resolveExecutable(command: string): string | null {
 }
 
 /**
+ * 给「和预置默认条目一模一样」的老注册项补 `optional` 标记（升级迁移）。
+ *
+ * 只认 **name + command 都相同** 的条目：用户改过命令说明是显式配置，
+ * 不能被当成「可选、没装也正常」。
+ *
+ * @param entries - 从 runtimes.json 读出来的条目（原地修改）
+ */
+function markPresetOptional(entries: RuntimeEntry[]): void {
+  const preset = new Map(DEFAULT_RUNTIME_ENTRIES.map((entry) => [entry.name, entry]));
+  for (const entry of entries) {
+    const def = preset.get(entry.name);
+    if (def === undefined) continue;
+    if (def.command !== entry.command) continue;
+    if (entry.optional === undefined) entry.optional = true;
+  }
+}
+
+/**
+ * 「这个运行时没装」时给卡片看的话术。
+ *
+ * 预置可选运行时（默认注册表里的那几条）说成**可选、未检测到**，别用
+ * 「失败 / 错误」吓人；用户自己配置的那条则要给可行动的原因（装没装 /
+ * 是不是没进 PATH），因为它本该是能用的。
+ *
+ * @param entry - 起不来的那条注册
+ */
+function missingCommandMessage(entry: RuntimeEntry): string {
+  if (entry.optional === true) {
+    return `未检测到 ${entry.name} 运行时（可选）：PATH 里没有 ${entry.command}。需要时安装它，或在「Agents → 运行时」把命令改成绝对路径。`;
+  }
+  return `运行时不可用: 找不到命令 ${entry.command}（PATH 里没有可执行文件；装了但没进 PATH 的话请在「Agents → 运行时」改成绝对路径）。`;
+}
+
+/**
  * 把探测失败归类成「人能看懂且能行动」的原因。
  *
  * @param err - 探测时的原始错误
@@ -859,7 +944,10 @@ export function classifyProbeError(err: unknown): {
     };
   }
   if (/ENOENT|not found|找不到|不是内部或外部命令|executable not found/i.test(raw)) {
-    return { code: "command_not_found", message: `命令不存在或无法拉起:${suffix}` };
+    return {
+      code: "command_not_found",
+      message: `命令不存在或无法拉起（PATH 里没有可执行文件；装了但没进 PATH 请填绝对路径）:${suffix}`,
+    };
   }
   if (/EINVAL|EACCES|EPERM|spawn 失败|spawn .*failed/i.test(raw)) {
     const hint =
