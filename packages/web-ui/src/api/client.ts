@@ -278,6 +278,13 @@ export class ApiClient {
     return (await res.json()) as RuntimeInfo[];
   }
 
+  /** POST /api/runtimes/probe — 显式探测全部（进团队/智能体/运行时页时触发；回更新后的卡片） */
+  async probeRuntimes(): Promise<RuntimeInfo[]> {
+    const res = await fetch(`${this.baseUrl}/api/runtimes/probe`, { method: "POST" });
+    if (!res.ok) throw await this.toApiError(res, "Failed to probe runtimes");
+    return (await res.json()) as RuntimeInfo[];
+  }
+
   /** POST /api/runtimes — 添加 runtime（失败回 {error:{message,code}} 具体原因） */
   async createRuntime(req: RuntimeEntryInput): Promise<RuntimeInfo[]> {
     const res = await fetch(`${this.baseUrl}/api/runtimes`, {

@@ -431,6 +431,7 @@ export function RuntimeLibraryView({
               <div className="ag-runtime-card__head">
                 <span className="ag-runtime-card__name">{r.name}</span>
                 {r.optional ? <span className="ag-chip ag-chip--muted">可选</span> : null}
+                {r.probeStatus === "unprobed" ? <span className="ag-chip ag-chip--muted">未探测</span> : null}
                 <span
                   className={`ag-dot ag-dot--${
                     r.probeStatus === "ok"
@@ -443,7 +444,11 @@ export function RuntimeLibraryView({
                 />
               </div>
               <div className="ag-runtime-card__meta">
-                {r.agentName} · {r.agentVersion}
+                {r.probeStatus === "ok"
+                  ? `${r.agentName} · ${r.agentVersion}`
+                  : r.probeStatus === "unprobed"
+                    ? "未探测（进入本页会自动探测一次）"
+                    : "—"}
               </div>
               <code className="ag-runtime-card__cmd">{r.command}</code>
               {r.probeStatus === "unreachable" && r.probeError ? (

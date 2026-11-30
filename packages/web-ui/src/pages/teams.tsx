@@ -188,6 +188,18 @@ export function TeamsPage({ client, deepLink, onNavigate }: TeamsPageProps) {
     useAgentTaskSource(client, forceMock);
   const library = useAgentTaskLibrary(taskSource, { mockMode: taskMockMode, probed: tasksProbed });
 
+  // 懒探测：进团队页（含智能体/运行时等子视图）才触发一次全量探测——chat 页不挂载本页，
+  // 永不接触探测；探测失败不阻塞页面（卡片保持上次状态，刷新列表照常）。
+  const probeAllFired = useRef(false);
+  useEffect(() => {
+    if (!tasksProbed || taskMockMode || probeAllFired.current) return;
+    probeAllFired.current = true;
+    void client
+      .probeRuntimes()
+      .then(() => library.reload())
+      .catch(() => { /* 探测失败静默：状态灯维持未探测/上次结果 */ });
+  }, [tasksProbed, taskMockMode, client, library.reload]);
+
   // 团队面（团队列表 + 聊天）
   const { source: groupSource, mockMode: groupMockMode, probeError: groupProbeError, probe: probeGroups, probed: groupsProbed } =
     useGroupSource(client, forceMock);
