@@ -48,7 +48,6 @@ beforeEach(async () => {
     defaultCwd: mkdtempSync(join(tmpdir(), "feng-agent-mcp-work-")),
     requestTimeoutMs: 8000,
     promptTimeoutMs: 20_000,
-    autoProbe: false,
     recoverOnStart: false,
   });
   agents.create({ id: "coder", displayName: "代码工程师", runtime: "fake" });
@@ -130,7 +129,6 @@ describe("P3-2 MCP 派单注入", () => {
       defaultCwd: mkdtempSync(join(tmpdir(), "feng-agent-mcp-work2-")),
       requestTimeoutMs: 8000,
       promptTimeoutMs: 20_000,
-      autoProbe: false,
       recoverOnStart: false,
     });
     try {

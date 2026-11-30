@@ -83,7 +83,6 @@ async function makeFixture(): Promise<Fixture> {
     defaultCwd: mkdtempSync(join(tmpdir(), "feng-squads-work-")),
     requestTimeoutMs: 8000,
     promptTimeoutMs: 15_000,
-    autoProbe: false,
     recoverOnStart: false,
   });
   const store = new SquadStore(join(dir, "sessions.db"));

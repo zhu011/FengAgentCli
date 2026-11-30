@@ -69,7 +69,6 @@ function makeFixture(): {
     groupSink: groups,
     requestTimeoutMs: 8000,
     promptTimeoutMs: 15_000,
-    autoProbe: false,
     recoverOnStart: false,
   });
   return { dir, groups, tasks, app: createAgentTaskRoutes(tasks) };

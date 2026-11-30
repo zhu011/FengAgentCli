@@ -84,7 +84,6 @@ describe("外部 agent 管理面 — /api/runtimes CRUD + 探测", () => {
       dataRoot: dir,
       registry,
       defaultCwd: work,
-      autoProbe: false,
       recoverOnStart: false,
       requestTimeoutMs: 8_000,
       promptTimeoutMs: 8_000,

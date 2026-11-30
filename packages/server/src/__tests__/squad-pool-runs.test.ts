@@ -224,7 +224,6 @@ describe("池任务进小队运行树 — P3-3", () => {
       dataRoot: f.dir,
       registry,
       agentRegistry: f.agents,
-      autoProbe: false,
       recoverOnStart: false,
       pool: {
         sweepIntervalMs: 0,

@@ -5,6 +5,11 @@
  * 每项描述一个本机 agent 二进制怎么拉起来（command + args + env + enabled），
  * 探测结果（agentInfo / 能力 / 可达性）缓存在内存里，可显式刷新。
  *
+ * **探测是懒的**（#5「团队可选」）：启动路径不探测任何 runtime —— 只想聊天的新用户
+ * 完全不该感知运行时的存在；只有前端**请求运行时状态**（进「团队 / 智能体 / 运行时」
+ * 页时调用 `GET /api/runtimes`）才触发一次按需探测。纯对话（chat 页）走的是
+ * 会话/LLM 那条独立路径，不碰这里。
+ *
  * 为什么要有注册表而不是硬编码：`dispatch_task` 的 `agent` 参数、Agents 页的
  * runtime 卡片、探测徽标都从同一份清单来 —— 加一个 runtime 只改 json，不改代码；
  * 页面上「添加 runtime」走的也是这里（`create` / `update` / `remove` / `probeCandidate`）。
@@ -207,6 +212,13 @@ export interface AgentRuntimeRegistryOptions {
   probe?: (entry: RuntimeEntry) => Promise<RuntimeProbeResult>;
   /** 探测超时（毫秒，默认 20000 —— dsh 冷启实测 ~13s） */
   probeTimeoutMs?: number;
+  /**
+   * 按需探测的「新鲜期」（毫秒，默认 60000）。
+   *
+   * 期内重复请求运行时状态直接回缓存：团队页轮询 / 来回切页不该反复 spawn 目标进程。
+   * 显式刷新（`?probe=1` / 「重新探测」按钮）不受它限制。
+   */
+  probeFreshMs?: number;
   now?: () => number;
 }
 
@@ -232,7 +244,8 @@ interface PersistedProbe {
  * 用法：
  * ```ts
  * const registry = new AgentRuntimeRegistry({ dataRoot });
- * const infos = await registry.probeAll();      // 探测（可也显式逐个 probe）
+ * const infos = registry.requestProbe();        // 按需探测：立刻回缓存 + 后台真探
+ * const fresh = await registry.probeAll();      // 显式刷新（等结果）
  * const entry = registry.get("kimi");           // 派发前拿 command/args
  * registry.create({ name: "my-agent", command: "my-agent", args: ["acp"] });
  * ```
@@ -244,12 +257,20 @@ export class AgentRuntimeRegistry {
   private readonly probes = new Map<string, PersistedProbe>();
   private readonly probeImpl: (entry: RuntimeEntry) => Promise<RuntimeProbeResult>;
   private readonly probeTimeoutMs: number;
+  private readonly probeFreshMs: number;
   private readonly now: () => number;
+  /** 进行中的按需探测（并发请求合并成一次，避免重复 spawn） */
+  private onDemandProbe: Promise<RuntimeInfo[]> | undefined;
+  /** 进行中的全量探测（`probeAll` 并发合并；GET 懒探测与 POST /probe 共用） */
+  private probeAllInFlight: Promise<RuntimeInfo[]> | undefined;
+  /** 上一次按需探测**结束**的时间（新鲜期判断用；从未探过是 -Infinity） */
+  private lastOnDemandProbeAt = Number.NEGATIVE_INFINITY;
 
   constructor(options: AgentRuntimeRegistryOptions) {
     this.configPath = join(options.dataRoot, "runtimes.json");
     this.dataRoot = options.dataRoot;
     this.probeTimeoutMs = options.probeTimeoutMs ?? 20_000;
+    this.probeFreshMs = Math.max(0, options.probeFreshMs ?? 60_000);
     this.now = options.now ?? Date.now;
     this.probeImpl = options.probe ?? ((entry) => this.spawnProbe(entry));
 
@@ -546,9 +567,24 @@ export class AgentRuntimeRegistry {
   /**
    * 探测全部**启用**的 runtime（并发、互相独立）。
    *
+   * 显式刷新语义：一定会真探，不受新鲜期限制。启动路径**不再**调用它。
+   *
+   * 并发合并：已经有探测在飞时直接复用（进团队页会同时触发
+   * `GET /api/runtimes` 的懒探测与 `POST /api/runtimes/probe`，不该 spawn 两遍）。
+   *
    * @param taskCounts - runtime → 近 24h 任务数
    */
   async probeAll(taskCounts: Map<string, number> = new Map()): Promise<RuntimeInfo[]> {
+    if (this.probeAllInFlight !== undefined) return this.probeAllInFlight;
+    const running = this.runProbeAll(taskCounts).finally(() => {
+      this.probeAllInFlight = undefined;
+    });
+    this.probeAllInFlight = running;
+    return running;
+  }
+
+  /** 真跑一轮 `probeAll`（并发探测所有启用的 runtime，单个失败不影响其它） */
+  private async runProbeAll(taskCounts: Map<string, number>): Promise<RuntimeInfo[]> {
     const entries = this.entries().filter((entry) => entry.enabled);
     await Promise.all(
       entries.map((entry) =>
@@ -556,6 +592,54 @@ export class AgentRuntimeRegistry {
       ),
     );
     return this.list(taskCounts);
+  }
+
+  /**
+   * 按需（懒）探测：前端请求运行时状态时调用。
+   *
+   * - 已有探测在飞 → 复用同一个 promise（并发/轮询不会重复 spawn）；
+   * - 新鲜期（{@link AgentRuntimeRegistryOptions.probeFreshMs}，默认 60s）内
+   *   刚探过 → 直接回缓存；
+   * - 否则真探一次再回。
+   *
+   * 启动路径不调用它：纯对话用户连一个 runtime 都不会被 spawn。
+   *
+   * @param taskCounts - runtime → 近 24h 任务数（卡片展示用）
+   */
+  async probeAllOnDemand(taskCounts: Map<string, number> = new Map()): Promise<RuntimeInfo[]> {
+    if (this.onDemandProbe !== undefined) return this.onDemandProbe;
+    if (this.now() - this.lastOnDemandProbeAt < this.probeFreshMs) return this.list(taskCounts);
+    const running = this.probeAll(taskCounts).finally(() => {
+      this.onDemandProbe = undefined;
+      this.lastOnDemandProbeAt = this.now();
+    });
+    this.onDemandProbe = running;
+    return running;
+  }
+
+  /**
+   * 触发一次**后台**按需探测，立刻回当前缓存（首屏不阻塞）。
+   *
+   * 首屏拿到的可能是 `unprobed`（前端显示灰态「未探测」而非报错）；探测完成后
+   * 下一次列表刷新（团队页 5s 轮询 / 下次进页）就能看到真实状态。
+   * 探测失败只记 WARN，不影响这次响应。
+   *
+   * @param taskCounts - runtime → 近 24h 任务数
+   */
+  requestProbe(taskCounts: Map<string, number> = new Map()): RuntimeInfo[] {
+    void this.probeAllOnDemand(taskCounts).catch((err: unknown) => {
+      log.warn("probe", `按需探测失败: ${errorMessage(err)}`);
+    });
+    return this.list(taskCounts);
+  }
+
+  /**
+   * 等待进行中的按需探测结束（没有在飞就立即返回）。
+   *
+   * 测试要断言「进页后真的探过」、关停前要等后台探测收尾时用。
+   */
+  async whenProbesSettled(): Promise<void> {
+    await this.onDemandProbe?.catch(() => undefined);
   }
 
   /** 真正跑一次探测（成功返回握手信息，失败抛原始错误；超时算 probe_timeout） */

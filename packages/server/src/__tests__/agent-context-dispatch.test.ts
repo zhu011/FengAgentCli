@@ -61,7 +61,6 @@ async function build(composePrompt?: (agentId: string, content: string) => strin
     defaultCwd: mkdtempSync(join(tmpdir(), "feng-agent-context-work-")),
     requestTimeoutMs: 8000,
     promptTimeoutMs: 15_000,
-    autoProbe: false,
     recoverOnStart: false,
     ...(composePrompt ? { composePrompt } : {}),
   });

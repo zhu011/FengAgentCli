@@ -285,9 +285,11 @@ export interface AgentTaskServiceOptions {
     runtime: string;
     request: AcpPermissionRequest;
   }) => "allow" | "deny";
-  /** 启动时后台探测一次全部 runtime（默认 true；测试建议关掉） */
-  autoProbe?: boolean;
-  /** 启动时把上一进程遗留的非终态任务收尾（默认 true） */
+  /**
+   * 启动时把上一进程遗留的非终态任务收尾（默认 true）
+   *
+   * 探测**不再**是启动动作：见 {@link AgentTaskService.requestRuntimeProbe}（按需）。
+   */
   recoverOnStart?: boolean;
   /** P3-1：任务池认领（过滤上下文 / 租约时长 / 回收间隔） */
   pool?: TaskPoolOptions;
@@ -383,39 +385,33 @@ export class AgentTaskService {
       // 后台回收不该成为进程退不掉的最后一个理由
       (this.leaseTimer as { unref?: () => void }).unref?.();
     }
-    if (options.autoProbe ?? true) {
-      // 后台探测一次，让 Agents 页首屏就有探测结果；失败不影响服务可用性。
-      // 只汇总成**一条** INFO：新用户一个可选运行时都没装是常态，不该刷一屏
-      // ERROR/WARN（#4「新用户启动日志报错」）。单个 runtime 的细节在 probe() 里。
-      void this.registry
-        .probeAll(this.taskCounts())
-        .then((infos) => {
-          const ok = infos.filter((info) => info.probeStatus === "ok").length;
-          const optionalMissing = infos.filter(
-            (info) => info.optional === true && info.probeErrorCode === "command_not_found",
-          ).length;
-          const failed = infos.length - ok - optionalMissing;
-          log.info(
-            "probe",
-            `启动探测完成：可用 ${ok} / 未安装 ${optionalMissing}（可选）/ 异常 ${failed}，共 ${infos.length}`,
-          );
-        })
-        .catch((err: unknown) => {
-          log.warn("probe", `启动探测失败: ${err instanceof Error ? err.message : String(err)}`);
-        });
-    }
+    // 注意：**启动不探测任何 runtime**（#5「团队可选」）。
+    // 只想聊天的新用户不该被 spawn 一堆可选运行时；探测改成按需——
+    // 前端请求运行时状态（进「团队 / 智能体 / 运行时」页）时走
+    // {@link requestRuntimeProbe}，纯对话路径完全不碰。
   }
 
   // ──────────────────────────────────────────────
   // 读
   // ──────────────────────────────────────────────
 
-  /** runtime 卡片（含近 24h 任务数） */
+  /** runtime 卡片（含近 24h 任务数；只读缓存，不触发探测） */
   listRuntimes(): RuntimeInfo[] {
     return this.registry.list(this.taskCounts());
   }
 
-  /** 显式探测全部 runtime */
+  /**
+   * 按需探测入口（懒加载）：进「团队 / 智能体 / 运行时」页时才走到。
+   *
+   * 前端在该页挂载时调 `POST /api/runtimes/probe`（{@link probeRuntimes}，等结果）；
+   * `GET /api/runtimes` 这条读路径用本方法兜底：立刻回缓存 + 后台真探一次，
+   * 首屏可能是 `unprobed`（前端显示灰态「未探测」），探完由列表刷新带出真实状态。
+   */
+  requestRuntimeProbe(): RuntimeInfo[] {
+    return this.registry.requestProbe(this.taskCounts());
+  }
+
+  /** 显式探测全部 runtime（`POST /probe` / `?probe=1` / 「重新探测」：等结果） */
   async probeRuntimes(): Promise<RuntimeInfo[]> {
     return this.registry.probeAll(this.taskCounts());
   }

@@ -10,8 +10,8 @@
  * 3. 都没有 → 返回带原因码的失败（派单侧把它变成 409/400 + 明确提示，不静默失败）。
  *
  * 为什么不在这里真探测：dsh 冷启实测 ~13s，派单前再探一次会让请求翻倍。
- * 探测是用户显式动作（`POST /api/runtimes/:name/probe`）或启动后台探测，
- * 这里只消费最近一次结果；unprobed 的运行时给出可操作提示。
+ * 探测是用户显式动作（`POST /api/runtimes/:name/probe`）或**进运行时相关页**触发的
+ * 按需探测（`GET /api/runtimes`），这里只消费最近一次结果；unprobed 的运行时给出可操作提示。
  */
 
 import type { AgentRecord } from "@fengagent/agent";

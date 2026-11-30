@@ -88,7 +88,6 @@ function makeService(
     ...(taskStore ? { ledger: taskStore.ledger } : {}),
     requestTimeoutMs: 8000,
     promptTimeoutMs: 15_000,
-    autoProbe: false,
     recoverOnStart: false,
   });
   return { service, taskStore, dir };
@@ -298,7 +297,6 @@ describe("AgentTaskService — 派发闭环", () => {
     const bare = new AgentTaskService({
       dataRoot: bareDir,
       registry: bareRegistry,
-      autoProbe: false,
       recoverOnStart: false,
       promptTimeoutMs: 15_000,
     });

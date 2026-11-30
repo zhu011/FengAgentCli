@@ -4,6 +4,31 @@ FengAgentCli 的所有重要变更均记录在此文件中。
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，项目遵循[语义化版本](https://semver.org/spec/v2.0.0.html)。
 
+## [Unreleased] — 运行时探测改成按需（#5「团队可选」）
+
+### 变更
+
+- **启动不再探测任何 runtime** — 旧实现 `AgentTaskService` 构造时就 `probeAll()`，
+  纯对话用户每次启动都会被 spawn 一遍 fengagent / dsh / kimi / claude（#4 只是把
+  日志降噪了，探测本身还在）。现在启动路径一次都不探：不装了就是「未探测」，
+  团队卡显示灰态「未探测」而不是报错。
+- **探测改成按需（懒加载）** — 只有前端**请求运行时状态**（进「团队 / 智能体 /
+  运行时」页时触发的探测接口）才探测：
+  - 前端在该页挂载时调 `POST /api/runtimes/probe`（等结果，探完刷新卡片）；
+  - `GET /api/runtimes` 兜底：立刻回缓存 + 后台真探一次（首屏可能是灰态
+    「未探测」，探完由列表轮询带出），`?probe=1` 等结果、`?cached=1` 只读快照；
+  - 并发的 GET 懒探测 / POST 显式探测合并成一次 spawn；新鲜期（默认 60s）内
+    重复进页直接回缓存。
+- 纯对话（chat 页）走会话/LLM 这条独立路径，不碰运行时探测。
+- `#4` 的「可选 + 静默」分级逻辑保留不动：未显式配置的 runtime 探测仍只记 INFO，
+  卡片文案仍是「未检测到 X 运行时（可选）」。
+
+### 测试
+
+- `packages/server/src/__tests__/runtime-probe-lazy.test.ts`（新增）：启动 0 次 spawn
+  且卡片 `unprobed`；请求运行时状态才触发探测（POST /probe 等结果、GET 懒探测兜底、
+  两者并发合并）；纯对话任务列表 / `?cached=1` 不触发；新鲜期合并；`?probe=1` 等结果。
+
 ## [Unreleased] — 新用户启动探测降噪（#4）+ TUI 鼠标乱码 / 提问中断（#3）
 
 ### 修复

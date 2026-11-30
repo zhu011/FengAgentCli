@@ -100,7 +100,6 @@ async function makeHarness(
     defaultCwd: mkdtempSync(join(tmpdir(), "feng-agent-pool-work-")),
     requestTimeoutMs: 8000,
     promptTimeoutMs: 15_000,
-    autoProbe: false,
     recoverOnStart: false,
     pool: {
       scope,

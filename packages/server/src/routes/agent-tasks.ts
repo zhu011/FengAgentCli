@@ -5,7 +5,7 @@
  *
  * | 方法 | 路径 | 作用 |
  * |---|---|---|
- * | GET | `/api/runtimes` | runtime 卡片数组（`?probe=1` 触发一次真探测） |
+ * | GET | `/api/runtimes` | runtime 卡片数组（默认按需探测：回缓存 + 后台真探；`?probe=1` 等探测结果；`?cached=1` 只读缓存） |
  * | GET | `/api/runtimes/protocols` | 表单可选的启动协议（+ 已知但未实现的） |
  * | POST | `/api/runtimes` | 新增 runtime（`{name,command,args?,protocol?,env?,enabled?}`；`probe=true` 先探测） |
  * | PATCH | `/api/runtimes/:name` | 编辑 runtime（只改 body 里出现的字段） |
@@ -84,7 +84,7 @@ function createFrameQueue() {
 /**
  * `/api/runtimes` 路由。
  *
- * 读：`GET /`（卡片，`?probe=1` 先真探测）、`GET /protocols`（表单可选项）。
+ * 读：`GET /`（卡片，默认按需探测；`?probe=1` 等结果、`?cached=1` 只读缓存）、`GET /protocols`（表单可选项）。
  * 写：`POST /` 新增、`PATCH /:name` 编辑、`DELETE /:name` 删除、`POST /:name/enabled` 启停。
  * 探测：`POST /probe`（全部）、`POST /:name/probe`（单个）、`POST /probe-candidate`（表单里还没保存的配置）。
  *
@@ -119,13 +119,19 @@ export function createRuntimeRoutes(service: AgentTaskService): Hono {
     }),
   );
 
-  // GET / — runtime 卡片（?probe=1 时先探测再回）
+  // GET / — runtime 卡片（探测**懒加载**：进「团队 / 智能体 / 运行时」页才走到这里）
+  //   默认：立刻回缓存 + 后台按需探测一次（首屏可能是灰态「未探测」，探完由列表刷新带出）；
+  //   ?probe=1：等探测跑完再回（「重新探测」按钮）；
+  //   ?cached=1：只读缓存，不触发探测（纯快照）。
   app.get("/", async (c) => {
     const probe = c.req.query("probe");
     if (probe === "1" || probe === "true") {
       return c.json(await service.probeRuntimes());
     }
-    return c.json(service.listRuntimes());
+    if (c.req.query("cached") === "1" || probe === "0") {
+      return c.json(service.listRuntimes());
+    }
+    return c.json(service.requestRuntimeProbe());
   });
 
   // POST / — 新增 runtime（body.probe=true 时先真探测，失败则不落盘）

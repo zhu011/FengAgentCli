@@ -57,7 +57,6 @@ async function build(probeOk = true): Promise<void> {
     defaultCwd: mkdtempSync(join(tmpdir(), "feng-agent-binding-work-")),
     requestTimeoutMs: 8000,
     promptTimeoutMs: 15_000,
-    autoProbe: false,
     recoverOnStart: false,
   });
 }
