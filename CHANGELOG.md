@@ -4,6 +4,43 @@ FengAgentCli 的所有重要变更均记录在此文件中。
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，项目遵循[语义化版本](https://semver.org/spec/v2.0.0.html)。
 
+## [Unreleased] — 二进制启动断链 / Multica 找不到运行时 / CLI 斜杠命令不生效（#5）
+
+### 修复
+
+- **编译二进制无法启动（严重）** — `create-runtime-agent.ts` 把 dsh 兼容层与群插件
+  用字符串 id（`../../dsh-compat/src/plugin.ts`、`@fengagent/group-plugin`）交给
+  runtime 动态 import，`bun build --compile` 打单文件时这些模块解析不到，二进制
+  一启动就 `Cannot find module`。按方案 A 修：`RuntimePluginEntry` 增加可选
+  `plugin?: Plugin`（预解析对象），三个内部插件改为静态 import；`id` 只作可读标识，
+  用户插件仍走字符串 id 动态加载。`packages/cordis/src/runtime.ts` 补约束注释
+  「内置插件不得用字符串动态 import」。
+- **Multica 检测不到本地运行时** — `resolveLaunchCommand()` 原来优先写裸名
+  `command: "fengagent"`，Multica 守护进程用它自己的 PATH spawn，`~/.bun/bin` /
+  npm 全局 bin 不在其中就 `Executable not found`。现在默认解析**绝对路径**
+  （编译二进制 → 全局命令的真实路径 → node/bun 解释器 + 源码入口），裸名只做兜底
+  并打印警告；注册前在「干净 PATH」（只有系统目录）下校验可执行性。`runtime install`
+  输出补充命令来源、PATH 依赖提示与 Multica 接入前置（`multica setup`/`login` →
+  `daemon restart` → `runtime list`）。
+- **CLI `/` 命令不生效** — 补全面板打开时回车只看「候选是否唯一」：`/help` 恰好
+  只匹配一条，回车被当成补全（值变成 `/help ` 而不执行），用户看到的就是
+  「按回车没反应」，`/exit` 同理退不出去。现在「首个词元命中命令表」= 完整命令
+  → 直接执行；不完整前缀才补全。
+
+### 测试
+
+- `packages/cordis/src/__tests__/runtime-plugin-preset.test.ts`：预解析插件不经过
+  动态 import、config 仍注入、用户插件仍走字符串 id。
+- `packages/server/src/__tests__/internal-plugin-entries.test.ts`：三个内部插件条目
+  必须携带静态导入对象（id 不是模块路径）。
+- `packages/cli/src/__tests__/slash-commands-tui.test.tsx`：`/help`、`/session`、
+  `/exit`、带参数命令一次回车即执行；前缀先补全再执行；未知命令仍按未知处理。
+- `packages/cli/src/__tests__/runtime-install.test.ts`：绝对路径优先、干净 PATH
+  校验失败降级并警告、全局 shim（Windows `.cmd`）不作为启动命令、裸名兜底警告。
+- `scripts/smoke-binary.ts`（`bun run smoke:binary`，CI `.github/workflows/binary-smoke.yml`）：
+  真 `build:binary:current` + `--version` + 一次 ACP `initialize` 握手，
+  `Cannot find module` 直接失败。
+
 ## [Unreleased] — 运行时探测改成按需（#5「团队可选」）
 
 ### 变更

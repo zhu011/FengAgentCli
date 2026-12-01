@@ -190,33 +190,47 @@ WebUI「**设置 → 模型**」tab，不用碰环境变量：
 ## 11. 注册为 Multica 运行时（被 Multica 调度）
 
 FengAgentCli 可以作为 [Multica](https://multica.ai) 的一个**运行时**（runtime），
-让 Multica 桌面/守护进程把任务派给它执行。三步：
+让 Multica 桌面/守护进程把任务派给它执行。
+
+**Multica 侧前置（少一步都可能「检测不到」）**：
 
 ```bash
-# ① 全局安装（Multica 靠 PATH 上的 fengagent 命令发现运行时）
-bun run pack && npm install -g ./fengagent-0.2.0.tgz
-
-# ② 注册（写 ~/.multica/runtimes/fengagent.json；协议 ACP，入口 fengagent acp）
-fengagent runtime install
-
-# ③ 验证：在 Multica 里新建/指派任务，选 FengAgentCli 运行时
+multica setup          # 或 multica login：守护进程完成登录 + server 配置
+multica daemon restart # 注册文件只在 daemon 启动时读取
+multica runtime list   # 能看到 FengAgentCli 才算注册成功
 ```
 
-**它做了什么**：
+**注册（推荐：编译二进制，绝对路径，不依赖守护进程 PATH）**：
 
-- 注册文件声明协议 `ACP` 与启动命令 `fengagent acp`（stdio JSON-RPC）；
-- 注册时**自动把项目级凭据补齐到全局配置** `~/.fengagent/config.json`——Multica 每次对话都在全新空工作目录（`task-<id>/workdir`）里拉起运行时，cwd 下没有项目配置，不补齐的话凭据解析不到（这种场景启动器会给出含修复步骤的报错，见 [CONFIGURATION.md](./CONFIGURATION.md)）。
+```bash
+bun run build:binary:current
+./dist/fengagent-win-x64.exe runtime install     # Windows；其他平台换成对应文件名
+```
 
-**Multica 侧发现机制**：Multica 检测自定义运行时看的是服务端运行时 Profile（`multica runtime profile`）中登记的 `command-name`（本项目 profile 名 `FengAgentCli`，命令 `fengagent`）在目标电脑上可解析——所以**全局安装是关键一步**，本地注册文件是补充信息。
+**注册（全局安装后从终端执行）**：
 
-**不想全局安装（开发者 / 先试一下）**：加 `--dev`，注册文件里写的是「当前 bun + 本仓库源码入口」的绝对路径，跳过 `bun run pack && npm install -g`：
+```bash
+bun run pack && npm install -g ./fengagent-0.2.0.tgz
+fengagent runtime install
+```
+
+**不想全局安装（开发者 / 先试一下）**：加 `--dev`，注册文件里写的是「当前 bun + 本仓库源码入口」的绝对路径：
 
 ```bash
 bun run runtime:install:dev     # 等价于 fengagent runtime install --dev
 # 或：bun run packages/cli/src/entry.ts runtime install --dev
 ```
 
-代价：注册与这个检出目录（以及 bun 的安装位置）绑定，目录移动/删除后运行时启动失败；换回全局安装版直接再跑一次 `fengagent runtime install` 覆盖即可。
+**它做了什么**：
+
+- 写 `~/.multica/runtimes/fengagent.json`，声明协议 `ACP` 与启动命令 `<绝对路径> acp`（stdio JSON-RPC）；
+- **默认注册绝对路径**：已编译二进制自身 → 全局命令解析出的真实路径 → node/bun 解释器 + 源码入口。裸名 `command: "fengagent"` 只在以上都不可用时兜底，并打印警告——裸名依赖 Multica 守护进程的 PATH，而 `~/.bun/bin` / npm 全局 bin 通常**不在**守护进程 PATH 上，表现就是 `runtime list` 看得到、派任务却 `Executable not found in $PATH`；
+- 注册前在「干净 PATH」（只有系统目录）下校验一次可执行性，不可执行就继续降级到绝对路径；
+- **自动把项目级凭据补齐到全局配置** `~/.fengagent/config.json`——Multica 每次对话都在全新空工作目录（`task-<id>/workdir`）里拉起运行时，cwd 下没有项目配置，不补齐的话凭据解析不到（这种场景启动器会给出含修复步骤的报错，见 [CONFIGURATION.md](./CONFIGURATION.md)）。
+
+**Multica 侧发现机制**：Multica 检测自定义运行时看的是服务端运行时 Profile 中登记的 `command-name`（本项目 profile 名 `FengAgentCli`）在本机可解析，同时也会扫本地注册目录 `~/.multica/runtimes/*.json`（本命令写的就是它）。所以「全局安装」不是唯一路径：二进制 + 注册文件同样能被发现，而且更抗 PATH 差异。
+
+代价：`--dev` / 源码入口注册与这个检出目录（以及 bun 的安装位置）绑定，目录移动/删除后运行时启动失败；换回二进制或全局安装版直接再跑一次 `runtime install` 覆盖即可。
 
 撤销：`fengagent runtime uninstall`。
 

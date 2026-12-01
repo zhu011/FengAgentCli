@@ -126,7 +126,7 @@ export async function main(argv: string[]): Promise<void> {
     } = await import("./runtime-install.ts");
 
     if (parsed.runtime === "install") {
-      const { file, registration, credentials } = installRuntimeRegistration({
+      const { file, registration, credentials, launch } = installRuntimeRegistration({
         seedGlobalConfig: !parsed.noGlobalConfig,
         dev: parsed.dev,
       });
@@ -137,6 +137,25 @@ export async function main(argv: string[]): Promise<void> {
       process.stdout.write(
         `启动命令：${[registration.command, ...registration.args].join(" ")}\n`,
       );
+      // 命令来源（#5）：绝对路径不依赖守护进程 PATH；裸名必须明确警告
+      if (launch.source === "binary") {
+        process.stdout.write(
+          "  来源：编译二进制的绝对路径 —— 不依赖 Multica 守护进程的 PATH。\n",
+        );
+      } else if (launch.source === "global-shim") {
+        process.stdout.write(
+          "  来源：全局命令解析出的绝对路径 —— 不依赖 Multica 守护进程的 PATH。\n",
+        );
+      } else if (launch.source === "node-launcher" || launch.source === "bun-source") {
+        process.stdout.write(
+          "  来源：当前解释器 + 源码入口的绝对路径。\n" +
+            "  注意：这个检出目录（以及上面的解释器路径）移动或删除后，运行时将无法启动；" +
+            "想彻底摆脱仓库依赖，请 `bun run build:binary:current` 后用二进制注册。\n",
+        );
+      }
+      if (launch.warning) {
+        process.stdout.write(`\n⚠ ${launch.warning}\n`);
+      }
       if (parsed.dev) {
         process.stdout.write(
           "\n[dev 模式] 未要求全局安装：注册的是当前源码入口。\n" +
@@ -144,6 +163,14 @@ export async function main(argv: string[]): Promise<void> {
             "换回全局安装的版本请直接执行 `fengagent runtime install`。\n",
         );
       }
+      // Multica 接入前置：注册文件只在 daemon 启动时读取，且 daemon 必须已认证
+      process.stdout.write(
+        "\nMultica 接入前置（少一步都可能「检测不到」）：\n" +
+          "  1) multica setup / multica login   — 守护进程完成登录与 server 配置\n" +
+          "  2) multica daemon restart          — 新注册文件在 daemon 启动时才读取\n" +
+          "  3) multica runtime list            — 能看到 FengAgentCli 即注册成功\n" +
+          "  若 runtime list 有、派任务时却 spawn 失败，看 daemon 日志里的 PATH / Executable not found。\n",
+      );
       if (credentials) {
         process.stdout.write(
           `\n已把项目级 Provider 凭据补齐到全局配置（${credentials.keys.length} 项）：\n` +

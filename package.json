@@ -58,6 +58,8 @@
     "build:web-ui": "cd packages/web-ui && bun run build",
     "build:binary": "bun run scripts/build.ts",
     "build:binary:current": "bun run scripts/build.ts -- --target=auto",
+    "smoke:binary": "bun run scripts/smoke-binary.ts",
+    "smoke:binary:fast": "bun run scripts/smoke-binary.ts -- --skip-build",
     "pack": "bun run build:binary:current && npm pack",
     "setup": "bun run scripts/setup.ts",
     "runtime:install": "bun run packages/cli/src/entry.ts runtime install",

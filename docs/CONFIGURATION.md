@@ -164,6 +164,13 @@ Provider 凭据默认从**当前工作目录**向上的配置层解析。某些�
    它会把项目级 Provider 凭据**补齐**到 `~/.fengagent/config.json`（只补缺失项，
    不覆盖已有值），使任意工作目录都能解析到凭据；加 `--no-global-config` 可跳过。
 
+   > 同一条命令的**启动命令**默认写绝对路径（编译二进制 > 全局命令的真实路径 >
+   > node/bun 解释器 + 源码入口），因为 Multica 守护进程用它自己的 PATH spawn
+   > 运行时，`~/.bun/bin` / npm 全局 bin 通常不在其中。裸名 `fengagent` 只做兜底
+   > 并打印警告；注册前还会在「干净 PATH」（只有系统目录）下校验可执行性。
+   > 接入前置：`multica setup` / `multica login` → `multica daemon restart` →
+   > `multica runtime list`。
+
 2. **显式指定配置文件**：设置 `FENG_CONFIG_FILE=/path/to/config.json`。
 
 3. **由宿主注入环境变量**：如 `OPENAI_COMPATIBLE_API_KEY` /

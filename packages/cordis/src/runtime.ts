@@ -127,8 +127,33 @@ export function createRuntime(config: FengRuntimeConfig): FengRuntime {
   };
 }
 
-/** 解析插件工厂：内置注册表优先，否则尝试用户插件模块 */
+/**
+ * 解析插件工厂：预解析插件 > 内置注册表 > 用户插件模块。
+ *
+ * ⚠️ 约束（#5）：**内置 / 内部插件不得用字符串 id 动态 import**。
+ *
+ * 用户插件是运行时磁盘上的模块，只能动态 import；但宿主自己的插件
+ * （`packages/dsh-compat/*`、`@fengagent/group-plugin` 这类）必须由调用方
+ * 静态 `import` 后经 `entry.plugin` 传进来。原因：`bun build --compile`
+ * 打单文件二进制时，`import(String(entry.id))` 的解析发生在运行时，
+ * 相对路径和 workspace 包名都不会进入产物 —— 源码直跑正常，二进制一启动
+ * 就是 `Cannot find module '../../dsh-compat/src/plugin.ts'`。
+ *
+ * 新增内部插件时：在调用方 `import { xxxPlugin } from "..."`，条目写
+ * `{ id: "@fengagent/xxx", plugin: xxxPlugin, config: {...} }`；不要把
+ * 模块路径填进 `id` 指望这里动态加载。
+ */
 function resolvePluginFactory(entry: RuntimePluginEntry): Plugin {
+  // 预解析：插件对象已静态持有，编译产物里一定有这段代码
+  if (entry.plugin) {
+    const preset = entry.plugin;
+    const config = entry.config ?? {};
+    if (Object.keys(config).length === 0) return preset;
+    // 配置仍由 cordis 注入（与内置注册表工厂的语义一致）
+    return async (ctx: Context) => {
+      await ctx.plugin(preset, config);
+    };
+  }
   const builtin = BUILTIN_PLUGIN_REGISTRY[entry.id];
   if (builtin) return builtin(entry.config ?? {});
   // 用户插件：id 为模块路径（.fengagent/plugins/<name>），动态导入

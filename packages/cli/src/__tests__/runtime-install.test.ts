@@ -255,14 +255,30 @@ describe("buildRegistration --dev", () => {
     expect(reg.launchHeader).toBe("fengagent acp");
   });
 
-  test("非 dev 模式仍然优先 PATH 上的全局命令", () => {
-    const reg = buildRegistration({ onPath: () => true });
-    expect(reg.command).toBe("fengagent");
+  test("非 dev 模式：全局命令解析成绝对路径（不注册裸名）", () => {
+    const dir = makeTempDir("feng-bin-");
+    const globalPath = join(dir, "fengagent");
+    writeFileSync(globalPath, "#!/bin/sh\n", "utf-8");
+
+    const reg = buildRegistration({
+      resolveOnPath: () => globalPath,
+      isExecutableFile: () => true,
+      isExecutableOnCleanPath: () => true,
+    });
+
+    expect(reg.command).toBe(globalPath);
+    expect(reg.command).not.toBe("fengagent");
     expect(reg.args).toEqual(["acp"]);
   });
 
-  test("非 dev 且 PATH 未命中时回退到当前解释器（不因缺少全局安装而失败）", () => {
-    const reg = buildRegistration({ onPath: () => false });
+  test("非 dev 且没有全局命令时回退到当前解释器（绝对路径，不因缺少全局安装而失败）", () => {
+    const reg = buildRegistration({
+      onPath: () => false,
+      resolveOnPath: () => null,
+      isExecutableFile: () => true,
+      isExecutableOnCleanPath: () => true,
+    });
+
     expect(reg.command).toBe(process.execPath);
     expect(reg.args[reg.args.length - 1]).toBe("acp");
   });
@@ -286,9 +302,123 @@ describe("buildRegistration --dev", () => {
     expect(written.command).toBe(execPath);
     expect(written.args).toEqual(["run", entry, "acp"]);
     expect(result.registration.command).toBe(execPath);
+    expect(result.launch.source).toBe("bun-source");
   });
 
   test("resolveLaunchCommand 可注入 PATH 探测（避免测试依赖本机环境）", () => {
-    expect(resolveLaunchCommand(() => false).command).toBe(process.execPath);
+    const resolution = resolveLaunchCommand({
+      onPath: () => false,
+      resolveOnPath: () => null,
+      isExecutableFile: () => true,
+      isExecutableOnCleanPath: () => true,
+    });
+    expect(resolution.command).toBe(process.execPath);
+    expect(resolution.source).toBe("bun-source");
+  });
+});
+
+// ──────────────────────────────────────────────
+// #5：绝对路径优先 + 干净 PATH 校验（Multica 检测不到本地运行时）
+// ──────────────────────────────────────────────
+
+describe("resolveLaunchCommand：绝对路径优先，裸名只兜底（#5）", () => {
+  const BUN = "C:\\Users\\me\\.bun\\bin\\bun.exe";
+  const ENTRY = "C:\\repo\\packages\\cli\\src\\entry.ts";
+
+  test("已编译二进制自身：直接用 execPath", () => {
+    const resolution = resolveLaunchCommand({
+      execPath: "D:\\repo\\dist\\fengagent-win-x64.exe",
+      argv1: ENTRY,
+      resolveOnPath: () => "C:\\Users\\me\\.bun\\bin\\fengagent.exe",
+      isExecutableFile: () => true,
+      isExecutableOnCleanPath: () => true,
+    });
+
+    expect(resolution).toMatchObject({
+      command: "D:\\repo\\dist\\fengagent-win-x64.exe",
+      args: ["acp"],
+      source: "binary",
+    });
+  });
+
+  test("全局命令解析出的绝对路径优先于裸名", () => {
+    const shim = "C:\\Users\\me\\.bun\\bin\\fengagent.exe";
+    const resolution = resolveLaunchCommand({
+      execPath: BUN,
+      argv1: ENTRY,
+      resolveOnPath: () => shim,
+      isExecutableFile: () => true,
+      isExecutableOnCleanPath: () => true,
+    });
+
+    expect(resolution.command).toBe(shim);
+    expect(resolution.source).toBe("global-shim");
+    expect(resolution.warning).toBeUndefined();
+  });
+
+  test("干净 PATH 下不可执行 → 降级到解释器绝对路径并给警告", () => {
+    const shim = "C:\\Users\\me\\.bun\\bin\\fengagent.exe";
+    const resolution = resolveLaunchCommand({
+      execPath: BUN,
+      argv1: ENTRY,
+      resolveOnPath: () => shim,
+      isExecutableFile: () => true,
+      // 模拟守护进程 PATH 找不到它（连解释器也不在干净 PATH 上）
+      isExecutableOnCleanPath: () => false,
+    });
+
+    expect(resolution.command).toBe(BUN);
+    expect(resolution.source).toBe("bun-source");
+    expect(resolution.warning).toContain("干净 PATH");
+  });
+
+  test("没有任何绝对路径可用时才回退裸名，并明确警告依赖守护进程 PATH", () => {
+    const resolution = resolveLaunchCommand({
+      execPath: "",
+      argv1: "",
+      onPath: () => true,
+      resolveOnPath: () => null,
+      isExecutableFile: () => false,
+      isExecutableOnCleanPath: () => false,
+    });
+
+    expect(resolution.command).toBe("fengagent");
+    expect(resolution.source).toBe("bare");
+    expect(resolution.warning).toContain("PATH");
+    expect(resolution.warning).toContain("Executable not found");
+  });
+
+  test("Windows 的 .cmd 全局 shim 不直接注册（守护进程 exec 不了）", () => {
+    if (process.platform !== "win32") return;
+    const cmdShim = "C:\\Users\\me\\AppData\\Roaming\\npm\\fengagent.cmd";
+    const resolution = resolveLaunchCommand({
+      execPath: BUN,
+      argv1: ENTRY,
+      resolveOnPath: () => cmdShim,
+      isExecutableFile: () => true,
+      isExecutableOnCleanPath: () => true,
+    });
+
+    expect(resolution.command).not.toBe(cmdShim);
+    expect(resolution.source).toBe("bun-source");
+  });
+
+  test("installRuntimeRegistration 把来源与警告带回给调用方（用于输出提示）", () => {
+    const projectDir = makeTempDir("feng-proj-");
+    const result = installRuntimeRegistration({
+      projectDir,
+      seedGlobalConfig: false,
+      resolveOnPath: () => null,
+      isExecutableFile: () => true,
+      isExecutableOnCleanPath: () => true,
+      execPath: BUN,
+      entryPath: ENTRY,
+    });
+
+    expect(result.launch.source).toBe("bun-source");
+    expect(result.registration.command).toBe(BUN);
+    // 源码入口来源即使在干净 PATH 校验通过时也要提醒它绑定检出目录
+    const written = JSON.parse(readFileSync(result.file, "utf-8")) as { command: string };
+    expect(written.command).toBe(BUN);
   });
 });

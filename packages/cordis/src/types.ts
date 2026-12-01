@@ -15,7 +15,7 @@
  * - ctx.graph    — 图服务（对话可溯源 / 对话即节点 / 可回退）
  */
 
-import type { Context } from "@deepseek-ai/cordis";
+import type { Context, Plugin } from "@deepseek-ai/cordis";
 import type { WebuiAsset, WebuiManifest, WebuiRegistry } from "./webui.ts";
 import type {
   PluginInstallRequest,
@@ -390,9 +390,21 @@ export interface PluginsService {
 
 /** 插件注册项 — config 驱动加载（可插拔积木） */
 export interface RuntimePluginEntry {
-  /** 插件 id（内置注册表或用户插件路径） */
+  /** 插件 id（内置注册表键，或用户插件模块路径） */
   id: string;
-  /** 插件配置 */
+  /**
+   * 预解析插件对象（方案 A，#5）。
+   *
+   * 宿主自己的内部插件**必须**走这个字段传静态 `import` 得到的插件对象：
+   * `bun build --compile` 打单文件时，`import(entry.id)` 这类字符串动态
+   * import 的解析发生在运行时，相对路径 / workspace 包名都不会被打包，
+   * 二进制一启动就 `Cannot find module`。传对象后加载路径只剩
+   * `ctx.plugin(plugin)`，编译期即可把插件代码收进产物。
+   *
+   * 用户插件（`.fengagent/plugins/<name>`）仍用字符串 id 动态加载。
+   */
+  plugin?: Plugin;
+  /** 插件配置（`plugin` 存在时作为 `ctx.plugin(plugin, config)` 的配置传入） */
   config?: Record<string, unknown>;
 }
 

@@ -88,6 +88,28 @@ export function sanitizeKeyInput(input: string): string {
 }
 
 /**
+ * 输入内容是否已经是一条**完整命令**（`/help`、`/session`、`/session list` …）。
+ *
+ * 用来区分 Enter 的两种语义（#5）：
+ * - 完整命令 → 直接执行（交给 App 的 handleCommand）；
+ * - 只是前缀（`/se`）→ 回车/Tab 补全成唯一候选。
+ *
+ * 旧实现只看「候选是否唯一」：`/help` 恰好只匹配一条，回车被当成补全，
+ * 值变成 `/help ` 而不执行 —— 用户看到的就是「按回车没反应」，`/exit`
+ * 同理退不出去。
+ *
+ * @param value - 输入框当前内容
+ * @returns 首个词元命中 COMMANDS 时为 true
+ */
+export function isCompleteCommandInput(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("/")) return false;
+  const name = trimmed.slice(1).split(/\s+/)[0]?.toLowerCase() ?? "";
+  if (!name) return false;
+  return COMMANDS.some((cmd) => cmd.name.toLowerCase() === name);
+}
+
+/**
  * 计算输入框的显示文本（只影响显示，`value` 本身始终是完整内容）。
  *
  * `/skill <name>` 会把技能 prompt（12~20 行）灌进输入框，原样铺开会把对话区
@@ -356,6 +378,24 @@ export function Input({
         return;
       }
       if (key.return) {
+        // #5：斜杠命令面板里的回车不能只是「补全」。
+        // - 已经是一条完整命令（`/help` / `/exit` / `/session list`）→ 直接执行；
+        // - 不完整前缀（`/se`）→ 补全选中项（与 Tab 一致），不要把 `/se`
+        //   当成未知命令提交掉。
+        // 旧逻辑只看「候选是否唯一」，`/help` 恰好唯一，回车把值改成 `/help `
+        // 却不执行 —— 用户看到的就是「斜杠命令不生效」。
+        if (value.startsWith("/")) {
+          if (isCompleteCommandInput(value)) {
+            setPanelDismissed(true);
+            submitCurrent();
+            return;
+          }
+          const selectedCommand = suggestionsNow[selectedRef.current];
+          if (selectedCommand) {
+            applySuggestion(selectedCommand);
+            return;
+          }
+        }
         if (suggestionsNow.length === 1) {
           const selected = suggestionsNow[0]!;
           applySuggestion(selected);

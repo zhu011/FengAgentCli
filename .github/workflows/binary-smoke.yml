@@ -1,0 +1,42 @@
+name: binary-smoke
+
+# 编译二进制冒烟（#5）：`bun build --compile` 打出的单文件里，
+# 内部插件的字符串动态 import 只会在**运行时**断链 —— 源码测试全绿、
+# 二进制一启动就 `Cannot find module`。这个 job 用真实产物跑
+# `--version` + 一次 ACP initialize 握手，把这类问题挡在发布前。
+
+on:
+  push:
+    branches:
+      - main
+      - refactor/cordis-graph-architecture
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Build binary + smoke (--version + ACP initialize)
+        run: bun run smoke:binary
+
+      - name: Upload binary on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fengagent-binary
+          path: dist/
+          if-no-files-found: ignore

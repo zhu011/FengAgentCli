@@ -115,6 +115,7 @@ import { generateId } from "@fengagent/shared";
 | `bun run serve` | 生产模式启动（后端 + 静态前端） |
 | `bun run build:web-ui` | 构建前端到 `packages/web-ui/dist/` |
 | `bun run build:binary` | 编译独立二进制到 `dist/` |
+| `bun run smoke:binary` | 编译当前平台二进制并冒烟：`--version` + 一次 ACP `initialize` 握手（`Cannot find module` 直接失败；CI 也跑它） |
 | `bun run eval` | 运行 Agent 测评（分析 LLM Trace 日志） |
 | `bun run scripts/events-migrate.ts …` | 事件溯源 CLI（list / verify / export / import / rebuild） |
 | `bun run clean` | 清理所有构建产物 |

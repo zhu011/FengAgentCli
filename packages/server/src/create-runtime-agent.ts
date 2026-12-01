@@ -97,6 +97,10 @@ import {
   type PluginBootContext,
 } from "../../cordis/src/plugin-runtime.ts";
 import { loadDshPlugin, type DshLoadContext } from "../../dsh-compat/src/loader.ts";
+// 内部插件静态导入（#5 方案 A）：编译单文件二进制后仍能打包，见下方 DSH_PLUGIN_ENTRIES
+import { dshCompatPlugin } from "../../dsh-compat/src/plugin.ts";
+import { dshServicesPlugin } from "../../dsh-compat/src/services-plugin.ts";
+import { groupPlugin, type GroupPluginOptions } from "@fengagent/group-plugin";
 import type {
   ConversationNode,
   RollbackGranularity,
@@ -349,17 +353,38 @@ function createMemorySessionStore(): SessionStoreLike {
 }
 
 /**
- * dsh 兼容层（P2）装配面 — 模块 id 经 runtime.ts 的 `import(entry.id)` 解析，
- * 基准目录是 `packages/cordis/src/`（与 cordis/graph/events 的相对引用同一原因：
- * 这里传的是「用户插件路径」，不是包名解析）。
+ * dsh 兼容层（P2）装配面。
+ *
+ * **方案 A（#5）**：内部插件不再把模块路径写进 `id` 让 runtime 动态 import。
+ * `bun build --compile` 打单文件时，`import(String(entry.id))` 的模块解析发生在
+ * 运行时，`../../dsh-compat/src/plugin.ts` 这类相对路径和 `@fengagent/group-plugin`
+ * 这类 workspace 包名都不会被打进产物 —— 源码直跑正常，二进制一启动就
+ * `Cannot find module`。因此这里静态 import 插件对象，条目用 `plugin` 字段携带，
+ * `id` 只作为可读标识（见 cordis/runtime.ts 的约束注释）。
+ *
+ * 用户插件（`.fengagent/plugins/*`）仍按字符串 id 动态加载，那是运行时磁盘模块。
  *
  * - tools 面（`dshCompatPlugin`）：给 ctx.tools 长出 dsh 接口面，并把 feng 原生
  *   工具的执行翻译成 dsh 的 `tools/pre-execute` / `tools/post-execute`；
- * - 服务面（`dsh-services`）：`ctx.sessions` / `ctx.agents` / `ctx.agentDefaultModel`
+ * - 服务面（`dshServicesPlugin`）：`ctx.sessions` / `ctx.agents` / `ctx.agentDefaultModel`
  *   的契约映射（分级与偏差见 docs/DSH-CONTRACT-MAP.md）。
  */
-const DSH_COMPAT_PLUGIN_ID = "../../dsh-compat/src/plugin.ts";
-const DSH_SERVICES_PLUGIN_ID = "../../dsh-compat/src/services-plugin.ts";
+export const DSH_PLUGIN_ENTRIES = {
+  /** tools 面：装 dsh 接口面 + 事件桥（config.hooks 由调用方注入） */
+  compat: { id: "@fengagent/dsh-compat", plugin: dshCompatPlugin },
+  /** 服务面：sessions/agents/agentDefaultModel（必须排在 STORAGE 之后） */
+  services: { id: "@fengagent/dsh-services", plugin: dshServicesPlugin },
+} as const;
+
+/**
+ * 群能力插件条目（P4 合流）：工具进注册表；实例经 `onReady` 供 REST 路由。
+ *
+ * @param options - 群插件选项（store / runtimes / onReady 等）
+ * @returns 带预解析 `plugin` 对象的运行时插件条目
+ */
+export function createGroupPluginEntry(options: GroupPluginOptions) {
+  return { id: "@fengagent/group-plugin", plugin: groupPlugin(options) };
+}
 
 /**
  * 经 createRuntime 装配完整 Agent（模型/工具/上下文/存储/图/loop 全部走插件）。
@@ -877,41 +902,38 @@ export async function createRuntimeAgent(
       // HookRegistry，因此 feng 原生工具的每次执行都会发出 dsh 的
       // tools/pre-execute · tools/post-execute —— 审计类 dsh 插件（writing-guard
       // 等）才看得见执行，而不是「装上但钩子静默不触发」。
-      { id: DSH_COMPAT_PLUGIN_ID, config: { hooks: hookRegistry } },
+      { ...DSH_PLUGIN_ENTRIES.compat, config: { hooks: hookRegistry } },
       // 群能力插件（P4 合流）：工具进注册表；实例经 onReady 供 REST 路由
       ...(enableStore
         ? [
-            {
-              id: "@fengagent/group-plugin",
-              config: {
-                store: new AgentGroupStore(join(dataDir, "groups.db")),
-                // 列表接口的成员选择器复用 runtime 卡片（与 Agents 页同一份数据）
-                runtimes: () => agentTaskService?.listRuntimes() ?? [],
-                selfName: process.env.FENG_GROUP_SELF_NAME?.trim() || "fengagent",
-                cancelGroupTasks: (groupId: string) => {
-                  if (!agentTaskService) return [];
-                  const running = agentTaskService.listTasks({
-                    groupId,
-                    status: ["created", "dispatched", "running"],
-                    limit: 200,
-                  }).tasks;
-                  const cancelled: string[] = [];
-                  for (const task of running) {
-                    try {
-                      agentTaskService.cancel(task.id);
-                      cancelled.push(task.id);
-                    } catch {
-                      // 已终态/竞态：跳过
-                    }
+            createGroupPluginEntry({
+              store: new AgentGroupStore(join(dataDir, "groups.db")),
+              // 列表接口的成员选择器复用 runtime 卡片（与 Agents 页同一份数据）
+              runtimes: () => agentTaskService?.listRuntimes() ?? [],
+              selfName: process.env.FENG_GROUP_SELF_NAME?.trim() || "fengagent",
+              cancelGroupTasks: (groupId: string) => {
+                if (!agentTaskService) return [];
+                const running = agentTaskService.listTasks({
+                  groupId,
+                  status: ["created", "dispatched", "running"],
+                  limit: 200,
+                }).tasks;
+                const cancelled: string[] = [];
+                for (const task of running) {
+                  try {
+                    agentTaskService.cancel(task.id);
+                    cancelled.push(task.id);
+                  } catch {
+                    // 已终态/竞态：跳过
                   }
-                  return cancelled;
-                },
-                onReady: ({ service, orchestrator }: { service: AgentGroupService; orchestrator: GroupOrchestrator }) => {
-                  agentGroupService = service;
-                  agentGroupOrchestrator = orchestrator;
-                },
+                }
+                return cancelled;
               },
-            },
+              onReady: ({ service, orchestrator }: { service: AgentGroupService; orchestrator: GroupOrchestrator }) => {
+                agentGroupService = service;
+                agentGroupOrchestrator = orchestrator;
+              },
+            }),
           ]
         : []),
       {
@@ -928,7 +950,7 @@ export async function createRuntimeAgent(
       },
       // P2 dsh 服务面：ctx.sessions / ctx.agents / ctx.agentDefaultModel，
       // 事实源是 feng.storage，故必须排在 STORAGE 之后（缺 storage 会显式报错）。
-      { id: DSH_SERVICES_PLUGIN_ID },
+      { id: DSH_PLUGIN_ENTRIES.services.id, plugin: DSH_PLUGIN_ENTRIES.services.plugin },
       { id: BUILTIN_PLUGINS.GRAPH, config: { store: graphStore } },
       // Phase 2：事件服务（写路径/重放/自愈 + 运行时注册表），与双写/图共享同一 EventStore
       { id: BUILTIN_PLUGINS.EVENTS, config: { store: eventStore } },
