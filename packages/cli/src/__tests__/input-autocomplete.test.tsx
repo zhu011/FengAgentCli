@@ -63,6 +63,7 @@ test("COMMANDS: 包含所有新增命令", () => {
   expect(names).toContain("model");
   expect(names).toContain("provider");
   expect(names).toContain("export");
+  expect(names).toContain("copy");
   expect(names).toContain("quit");
 });
 

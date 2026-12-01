@@ -170,6 +170,10 @@ export interface InputProps {
   draft?: { text: string; id: number };
   /** 工作目录（@ 路径补全的相对基准；缺省不启用 @ 补全） */
   workdir?: string;
+  /** 初始内容（复制模式会卸载输入框，退出时用它恢复未发送的文字） */
+  initialValue?: string;
+  /** 输入内容变化回调（复制模式需要拿到当前输入框文字） */
+  onChange?: (value: string) => void;
 }
 
 /**
@@ -200,12 +204,19 @@ export function Input({
   placeholder = "发消息 · / 命令 · ↑ 历史 · @ 文件 · Tab 补全",
   draft,
   workdir,
+  initialValue = "",
+  onChange,
 }: InputProps): React.ReactElement {
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(initialValue);
   /** 面板关闭标志（Esc 关闭；任何编辑自动复位）——面板本身由 value 派生 */
   const [panelDismissed, setPanelDismissed] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [scrollOffset, setScrollOffset] = useState(0);
+
+  // 把当前输入同步给父组件（App 用 ref 接，不会触发额外渲染；复制模式用它取输入框文字）
+  useEffect(() => {
+    onChange?.(value);
+  }, [value, onChange]);
 
   /** 已提交输入历史（旧→新） */
   const historyRef = useRef<string[]>([]);

@@ -96,7 +96,7 @@ export function StatusBar({
               <Text color={theme.subtle}> · {tokenCount.toLocaleString()} tok</Text>
             </Text>
           )}
-          <Text color={theme.subtle}> · Ctrl+O {verboseTools ? "收起" : "详情"}</Text>
+          <Text color={theme.subtle}> · Ctrl+O {verboseTools ? "收起" : "详情"} · Ctrl+Y 复制 · /help</Text>
         </Box>
       </Box>
     </Box>

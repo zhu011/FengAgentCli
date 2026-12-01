@@ -23,6 +23,7 @@ import type { DOMElement } from "ink";
 import type { Message } from "@fengagent/core";
 import { ToolView, type ToolCallInfo } from "./tool-view.tsx";
 import { ThinkingPet } from "./thinking-pet.tsx";
+import { setMouseReporting } from "./mouse-reporting.ts";
 import { theme } from "./theme.ts";
 
 export interface ChatViewProps {
@@ -906,12 +907,15 @@ export function ChatView({
   //   所以过滤要兼容两种形态；
   // - 鼠标上报会抢走终端的文本选择（Windows Terminal 里按住 Shift 拖选仍可用）；
   // - 需要原生选择/复制时设 `FENG_TUI_MOUSE=0` 关掉滚轮上报（滚轮交回终端回滚）。
+  // - 走 `mouse-reporting.ts` 的 `setMouseReporting()`（统一开关 + 状态记录）：
+  //   复制模式（`Ctrl+Y`）进入时 `suspendMouseReporting()` 让出鼠标，退出时
+  //   只在「原本开着」时恢复——不会和这里的滚轮上报打架。
   useEffect(() => {
     if (!process.stdin.isTTY) return;
     if (process.env.FENG_TUI_MOUSE === "0") return;
-    stdout.write("\x1b[?1000h\x1b[?1006h");
+    setMouseReporting(stdout, true);
     return () => {
-      stdout.write("\x1b[?1000l\x1b[?1006l");
+      setMouseReporting(stdout, false);
     };
   }, [stdout]);
 

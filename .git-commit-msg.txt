@@ -1,0 +1,7 @@
+feat(cli): TUI 复制模式 + /copy 命令
+
+- Ctrl+Y 进入类 tmux copy-mode：快照对话/输入框、键盘选区、y/Enter 复制
+- 剪贴板通道：PowerShell Set-Clipboard / pbcopy / wl-copy / xclip / xsel，失败回落 OSC 52
+- 进入复制模式关闭鼠标上报并恢复 Windows QuickEdit，退出恢复
+- /copy [last|all|input] 兜底命令；Input 草稿跨模式保留
+- 单测：copy-mode/transcript/clipboard/overlay/command/App 集成 + 文档

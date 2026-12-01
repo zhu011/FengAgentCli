@@ -33,3 +33,45 @@ export function ensureWindowsConsoleUtf8(): void {
     // 非关键路径：失败仅影响 Windows 控制台中文回显，不影响主流程
   }
 }
+
+/** ENABLE_EXTENDED_FLAGS：没有它，QuickEdit 位会被控制台忽略 */
+const ENABLE_EXTENDED_FLAGS = 0x0080;
+/** ENABLE_QUICK_EDIT_MODE：允许鼠标拖选、右键复制 */
+const ENABLE_QUICK_EDIT_MODE = 0x0040;
+/** STD_INPUT_HANDLE */
+const STD_INPUT_HANDLE = -10;
+
+/**
+ * 打开/关闭 Windows 控制台的 QuickEdit（鼠标拖选）。
+ *
+ * Node/Bun 的 raw mode 会改写控制台输入模式，通常会关掉 QuickEdit；表现
+ * 就是 TUI 里鼠标拖选没有反白、右键也不出复制菜单。进入复制模式时把
+ * QuickEdit 打开，让终端恢复「拖选 → 右键复制」；退出复制模式时再关掉，
+ * 避免普通 TUI 操作时误触鼠标把界面冻住。
+ *
+ * 仅 Windows + TTY 生效，失败静默返回 false（不影响键盘复制模式）。
+ *
+ * @param enabled - true 打开拖选，false 恢复 raw TUI 行为
+ * @returns 是否成功修改控制台模式
+ */
+export function setWindowsQuickEdit(enabled: boolean): boolean {
+  if (process.platform !== "win32" || !process.stdin.isTTY) return false;
+  try {
+    const kernel32 = dlopen("kernel32.dll", {
+      GetStdHandle: { args: ["i32"], returns: "ptr" },
+      GetConsoleMode: { args: ["ptr", "ptr"], returns: "bool" },
+      SetConsoleMode: { args: ["ptr", "u32"], returns: "bool" },
+    });
+    const handle = kernel32.symbols.GetStdHandle(STD_INPUT_HANDLE);
+    const modeBuf = new Uint32Array(1);
+    if (!kernel32.symbols.GetConsoleMode(handle, modeBuf)) return false;
+    let mode = modeBuf[0] ?? 0;
+    mode |= ENABLE_EXTENDED_FLAGS;
+    mode = enabled
+      ? mode | ENABLE_QUICK_EDIT_MODE
+      : mode & ~ENABLE_QUICK_EDIT_MODE;
+    return Boolean(kernel32.symbols.SetConsoleMode(handle, mode));
+  } catch {
+    return false;
+  }
+}

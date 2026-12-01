@@ -188,6 +188,7 @@ powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows
 | [操作手册](docs/GUIDE-CORDIS.md) | 从安装到每个功能的可照抄命令 + 预期输出（新手推荐） |
 | [架构设计](docs/ARCHITECTURE-CORDIS.md) | Cordis 插件化 + 对话图 + 事件溯源设计 |
 | [配置参考](docs/CONFIGURATION.md) | 环境变量、配置文件、权限规则 |
+<<<<<<< HEAD
 | [开发指南](docs/DEVELOPMENT.md) | 本地开发、测试、构建、打包 |
 | [扩展指南](docs/EXTENDING.md) | 添加 Provider / 工具 / 插件 / Agent / Skill |
 | [插件与市场](docs/PLUGINS.md) | 插件管理面、`fengagent.webui` 协议、插件市场契约（安装闸门 / 三档判定） |
@@ -201,6 +202,7 @@ powershell -ExecutionPolicy Bypass -File scripts/demo.ps1   # Windows
 | [评测与自优化](docs/EVALUATION.md) | 可观测性接入、评测模块使用手册、自优化流程 |
 | [RSI 日常使用指南](docs/RSI-USAGE.md) | 测试集 JSON 结构与路径、`eval --judge` 产卡、对话自动注入、`FENG_REFLECT_*` 开关、观察与边界 |
 | [上手审视](docs/ONBOARDING-AUDIT.md) | 零门槛审视：全流程门槛清单 + 简化建议（纯文档/需代码分列） |
+| [TUI 复制](docs/TUI-COPY.md) | 复制模式（`Ctrl+Y` / `/copy`）、剪贴板通道与终端原理 |
 | [在线文档站](https://zhu011.github.io/FengAgentCli/) | 交互式文档 |
 
 ## 🧱 项目结构

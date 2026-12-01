@@ -38,6 +38,7 @@ export const COMMANDS: CommandMeta[] = [
   { name: "model", description: "模型切换", usage: "/model <id>|list", category: "模型" },
   { name: "provider", description: "查看/配置 Provider（apiKey 自动打码）", usage: "/provider show|set <type> [--api-key ..] [--base-url ..] [--model ..]", category: "模型" },
   { name: "export", description: "导出会话为 Markdown", usage: "/export [file]", category: "导出" },
+  { name: "copy", description: "复制回复/整屏/输入框到剪贴板", usage: "/copy [last|all|input]", category: "导出" },
   { name: "tool", description: "工具列表", usage: "/tool list", category: "工具" },
   { name: "skill", description: "技能列表 / 载入技能 prompt 到输入框", usage: "/skill list|<name>", category: "工具" },
   { name: "mcp", description: "MCP 服务器状态 / 重连", usage: "/mcp list|reload", category: "工具" },
@@ -75,6 +76,8 @@ export interface CommandResult {
    * —— claude 风格：填进去看得见、可改，不花 token。
    */
   inputDraft?: string;
+  /** 复制请求：由 App 层读取 UI 状态并写入剪贴板 */
+  copyRequest?: "last" | "all" | "input";
 }
 
 /** 命令处理上下文 */
@@ -141,6 +144,9 @@ export function handleCommand(
 
     case "export":
       return handleExportCommand(args, ctx);
+
+    case "copy":
+      return handleCopyCommand(args);
 
     case "tool":
       return handleToolCommand(args, ctx);
@@ -1168,6 +1174,24 @@ function handleExportCommand(
     const message = err instanceof Error ? err.message : String(err);
     return { handled: true, message: `导出失败: ${message}` };
   }
+}
+
+/** 处理 /copy 命令 */
+function handleCopyCommand(args: string[]): CommandResult {
+  const sub = args[0]?.toLowerCase();
+  if (sub === undefined || sub === "last") {
+    return { handled: true, copyRequest: "last" };
+  }
+  if (sub === "all") {
+    return { handled: true, copyRequest: "all" };
+  }
+  if (sub === "input") {
+    return { handled: true, copyRequest: "input" };
+  }
+  return {
+    handled: true,
+    message: `未知的 copy 子命令: ${sub}\n用法: /copy [last|all|input]（默认 last）`,
+  };
 }
 
 /** 将会话转换为 Markdown 格式 */

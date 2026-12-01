@@ -5,8 +5,9 @@
  * 处理 AgentEvent 流并更新 UI。
  */
 
-import React, { useState, useCallback, useRef } from "react";
+import React, { useState, useCallback, useRef, useEffect } from "react";
 import { Box, Text, useApp, useInput, useStdout } from "ink";
+import type { Key } from "ink";
 import type { Agent } from "@fengagent/agent";
 import type { Session, Message, AgentEvent, ToolContext } from "@fengagent/core";
 import type { McpRegistrationResult } from "@fengagent/tools";
@@ -16,6 +17,27 @@ import { Input } from "./input.tsx";
 import { StatusBar } from "./status-bar.tsx";
 import { Header } from "./header.tsx";
 import { ThinkingPet } from "./thinking-pet.tsx";
+import {
+  CopyOverlay,
+  copyContentHeight,
+  copyGutterWidth,
+} from "./copy-overlay.tsx";
+import {
+  buildCopyLines,
+  clampCursor,
+  ensureVisible,
+  extractSelection,
+  lineText,
+  moveCursor,
+  selectAllCursor,
+  selectionCharCount,
+  type CopyCursor,
+  type CopyLine,
+} from "./copy-mode.ts";
+import { buildTranscriptText, lastAssistantText } from "./transcript.ts";
+import { copyText } from "./clipboard.ts";
+import { suspendMouseReporting } from "./mouse-reporting.ts";
+import { setWindowsQuickEdit } from "./win-console.ts";
 import {
   handleCommand,
   buildModelListMessage,
@@ -70,6 +92,20 @@ interface UiState {
 
 /** 最大保留的系统消息数 */
 const MAX_SYSTEM_MESSAGES = 3;
+
+/** 复制模式状态（进入时对对话做一次快照，避免流式输出把选区顶走） */
+interface CopyState {
+  /** 快照原文（resize 时按新宽度重新换行） */
+  text: string;
+  /** 软换行后的显示行 */
+  lines: CopyLine[];
+  /** 光标 */
+  cursor: CopyCursor;
+  /** 选区起点（null 表示未选择） */
+  anchor: CopyCursor | null;
+  /** 视口首行 */
+  scrollTop: number;
+}
 
 /**
  * 主应用组件。
@@ -127,6 +163,39 @@ export function App({
   // 用于中断运行中的 Agent
   const abortRef = useRef<boolean>(false);
 
+  // 输入框当前内容（复制模式 / `/copy input` 需要；用 ref 避免每次按键重渲染 App）
+  const inputValueRef = useRef<string>("");
+  const handleInputChange = useCallback((value: string) => {
+    inputValueRef.current = value;
+  }, []);
+
+  // 终端尺寸（复制模式的换行宽度和视口高度）
+  const [terminalSize, setTerminalSize] = useState(() => ({
+    columns: stdoutStream.columns || 80,
+    rows: stdoutStream.rows || 24,
+  }));
+  useEffect(() => {
+    const onResize = (): void => {
+      setTerminalSize({
+        columns: stdoutStream.columns || 80,
+        rows: stdoutStream.rows || 24,
+      });
+    };
+    stdoutStream.on("resize", onResize);
+    return () => {
+      stdoutStream.off("resize", onResize);
+    };
+  }, [stdoutStream]);
+
+  // 复制模式
+  const [copy, setCopy] = useState<CopyState | null>(null);
+  const mouseRestoreRef = useRef<(() => void) | null>(null);
+  const copyContentRows = copyContentHeight(terminalSize.rows);
+  const copyWrapWidth = Math.max(
+    20,
+    terminalSize.columns - copyGutterWidth() - 1,
+  );
+
   // 权限审批请求器（workdir 用于「永久允许」写 .fengagent/permissions.json）
   const { pendingRequest, requestPermission, respond, clear: clearPermission } =
     usePermissionRequester(agent.getWorkdir());
@@ -144,6 +213,258 @@ export function App({
 
   /** 草稿序号（单调递增，保证连续两次 /skill 都能刷新输入框） */
   const draftSeq = useRef(0);
+
+  /** 退出复制模式：恢复鼠标上报 / Windows QuickEdit，回到正常 TUI */
+  const exitCopyMode = useCallback(() => {
+    mouseRestoreRef.current?.();
+    mouseRestoreRef.current = null;
+    setWindowsQuickEdit(false);
+    setCopy(null);
+  }, []);
+
+  // 组件卸载时兜底恢复终端状态，避免鼠标上报/QuickEdit 遗留在 shell 里
+  useEffect(() => {
+    return () => {
+      mouseRestoreRef.current?.();
+      mouseRestoreRef.current = null;
+      setWindowsQuickEdit(false);
+    };
+  }, []);
+
+  /** 写入剪贴板并提示结果 */
+  const copyAndReport = useCallback(
+    (text: string) => {
+      if (text.trim().length === 0) {
+        addSystemMessage("没有可复制的内容。");
+        return;
+      }
+      void copyText(text, { stdout: stdoutStream })
+        .then((result) => {
+          if (!result.ok) {
+            addSystemMessage(
+              `复制失败：${result.detail ?? "没有可用的剪贴板通道"}`,
+            );
+            return;
+          }
+          const channel =
+            result.method === "osc52"
+              ? "OSC 52"
+              : `系统命令 ${result.detail ?? ""}`.trim();
+          addSystemMessage(
+            `已复制 ${selectionCharCount(text)} 字符到剪贴板（${channel}）`,
+          );
+        })
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          addSystemMessage(`复制失败：${message}`);
+        });
+    },
+    [addSystemMessage, stdoutStream],
+  );
+
+  /** 进入复制模式：冻结当前对话快照，恢复原生选择，接管键盘选区 */
+  const enterCopyMode = useCallback(() => {
+    if (pendingRequest) {
+      addSystemMessage("请先处理权限请求，再进入复制模式。");
+      return;
+    }
+    const text = buildTranscriptText({
+      systemMessages: ui.systemMessages,
+      messages,
+      streamingText: ui.streamingText,
+      toolCalls: ui.toolCalls,
+      inputValue: inputValueRef.current,
+    });
+    if (text.trim().length === 0) {
+      addSystemMessage("暂无可复制的对话内容。");
+      return;
+    }
+
+    const lines = buildCopyLines(text, copyWrapWidth);
+    const last = lines.length - 1;
+    const cursor: CopyCursor = {
+      line: last,
+      col: lines[last]?.text.length ?? 0,
+    };
+    // 关闭鼠标上报（滚轮功能若开启，会在这里让出鼠标），并恢复 Windows 拖选
+    mouseRestoreRef.current = suspendMouseReporting(stdoutStream);
+    setWindowsQuickEdit(true);
+    setCopy({
+      text,
+      lines,
+      cursor,
+      anchor: null,
+      scrollTop: ensureVisible(last, 0, copyContentRows, lines.length),
+    });
+  }, [
+    addSystemMessage,
+    copyContentRows,
+    copyWrapWidth,
+    messages,
+    pendingRequest,
+    stdoutStream,
+    ui.streamingText,
+    ui.systemMessages,
+    ui.toolCalls,
+  ]);
+
+  /** 终端 resize 后按新宽度重排复制缓冲区，并把光标夹回合法位置 */
+  useEffect(() => {
+    setCopy((prev) => {
+      if (!prev) return prev;
+      const lines = buildCopyLines(prev.text, copyWrapWidth);
+      const cursor = clampCursor(lines, prev.cursor);
+      const anchor = prev.anchor ? clampCursor(lines, prev.anchor) : null;
+      return {
+        ...prev,
+        lines,
+        cursor,
+        anchor,
+        scrollTop: ensureVisible(
+          cursor.line,
+          prev.scrollTop,
+          copyContentRows,
+          lines.length,
+        ),
+      };
+    });
+  }, [copyContentRows, copyWrapWidth]);
+
+  /** 复制当前选区（无选区则复制当前行），然后退出复制模式 */
+  const copySelectionAndExit = useCallback(() => {
+    if (!copy) return;
+    let text = copy.anchor
+      ? extractSelection(copy.lines, copy.anchor, copy.cursor)
+      : "";
+    if (text.length === 0) {
+      text = lineText(copy.lines, copy.cursor).replace(/\n$/, "");
+    }
+    exitCopyMode();
+    if (text.length === 0) {
+      addSystemMessage("当前行为空，没有可复制的内容。");
+      return;
+    }
+    copyAndReport(text);
+  }, [addSystemMessage, copy, copyAndReport, exitCopyMode]);
+
+  /** 复制模式下的键盘处理（类 tmux copy-mode） */
+  const handleCopyModeKey = useCallback(
+    (input: string, key: Key) => {
+      if (!copy) return;
+
+      const isUp = key.upArrow || input === "\x1b[A" || input === "\x1bOA";
+      const isDown = key.downArrow || input === "\x1b[B" || input === "\x1bOB";
+      const isLeft = key.leftArrow || input === "\x1b[D" || input === "\x1bOD";
+      const isRight =
+        key.rightArrow || input === "\x1b[C" || input === "\x1bOC";
+      const isHome =
+        input === "\x1b[H" ||
+        input === "\x1bOH" ||
+        input === "\x1b[1~" ||
+        input === "\x1b[7~";
+      const isEnd =
+        input === "\x1b[F" ||
+        input === "\x1bOF" ||
+        input === "\x1b[4~" ||
+        input === "\x1b[8~";
+
+      const move = (direction: Parameters<typeof moveCursor>[2]): void => {
+        setCopy((prev) => {
+          if (!prev) return prev;
+          const cursor = moveCursor(prev.lines, prev.cursor, direction, 10);
+          return {
+            ...prev,
+            cursor,
+            scrollTop: ensureVisible(
+              cursor.line,
+              prev.scrollTop,
+              copyContentRows,
+              prev.lines.length,
+            ),
+          };
+        });
+      };
+
+      if (key.escape || input === "q") {
+        exitCopyMode();
+        return;
+      }
+      if (key.ctrl && input === "c") {
+        exitCopyMode();
+        return;
+      }
+      if (key.ctrl && input === "a") {
+        setCopy((prev) => {
+          if (!prev) return prev;
+          const cursor = selectAllCursor(prev.lines);
+          return {
+            ...prev,
+            anchor: { line: 0, col: 0 },
+            cursor,
+            scrollTop: ensureVisible(
+              cursor.line,
+              prev.scrollTop,
+              copyContentRows,
+              prev.lines.length,
+            ),
+          };
+        });
+        return;
+      }
+      if (input === "v" && !key.ctrl && !key.meta) {
+        setCopy((prev) =>
+          prev
+            ? { ...prev, anchor: prev.anchor ? null : { ...prev.cursor } }
+            : prev,
+        );
+        return;
+      }
+      if ((input === "y" && !key.ctrl && !key.meta) || key.return) {
+        copySelectionAndExit();
+        return;
+      }
+      if (input === "g" && !key.ctrl && !key.meta) {
+        move("top");
+        return;
+      }
+      if (input === "G") {
+        move("bottom");
+        return;
+      }
+      if (isUp) {
+        move("up");
+        return;
+      }
+      if (isDown) {
+        move("down");
+        return;
+      }
+      if (isLeft) {
+        move("left");
+        return;
+      }
+      if (isRight) {
+        move("right");
+        return;
+      }
+      if (isHome) {
+        move("home");
+        return;
+      }
+      if (isEnd) {
+        move("end");
+        return;
+      }
+      if (key.pageUp) {
+        move("page-up");
+        return;
+      }
+      if (key.pageDown) {
+        move("page-down");
+      }
+    },
+    [copy, copyContentRows, copySelectionAndExit, exitCopyMode],
+  );
 
   /** 处理用户输入 */
   const handleSubmit = useCallback(
@@ -191,6 +512,30 @@ export function App({
             const message = err instanceof Error ? err.message : String(err);
             addSystemMessage(`MCP 重连失败: ${message}`);
           }
+          return;
+        }
+
+        // /copy [last|all|input] — 用数据模型投影出纯文本后写剪贴板
+        if (result.copyRequest) {
+          let copyBody = "";
+          if (result.copyRequest === "all") {
+            copyBody = buildTranscriptText({
+              systemMessages: ui.systemMessages,
+              messages,
+              streamingText: ui.streamingText,
+              toolCalls: ui.toolCalls,
+              inputValue: inputValueRef.current,
+            });
+          } else if (result.copyRequest === "input") {
+            copyBody = inputValueRef.current;
+            if (copyBody.trim().length === 0) {
+              addSystemMessage("输入框为空，没有可复制的内容。");
+              return;
+            }
+          } else {
+            copyBody = lastAssistantText(messages, ui.streamingText);
+          }
+          copyAndReport(copyBody);
           return;
         }
 
@@ -396,11 +741,40 @@ export function App({
         addSystemMessage(`错误: ${message}`);
       }
     },
-    [agent, session, model, ui.status, exit, onExit, addSystemMessage, stdoutStream, requestPermission, mcpResult],
+    [
+      agent,
+      session,
+      model,
+      ui.status,
+      ui.streamingText,
+      ui.systemMessages,
+      ui.toolCalls,
+      messages,
+      exit,
+      onExit,
+      addSystemMessage,
+      copyAndReport,
+      stdoutStream,
+      requestPermission,
+      mcpResult,
+    ],
   );
 
-  /** Ctrl+C 退出 / Ctrl+C·Esc 中断运行 / Ctrl+O 切换工具卡详情 */
+  /** Ctrl+Y 复制模式 / Ctrl+C 退出或中断运行 / Ctrl+O 切换工具卡详情 */
   useInput((input, key) => {
+    if (copy) {
+      handleCopyModeKey(input, key);
+      return;
+    }
+
+    // 权限对话框自己处理 y/n；这里先让位，避免 Ctrl+Y 被当成「允许」
+    if (pendingRequest) return;
+
+    if (key.ctrl && input === "y") {
+      enterCopyMode();
+      return;
+    }
+
     if (key.ctrl && input === "c") {
       if (ui.status === "running") {
         // 中断当前运行
@@ -438,7 +812,18 @@ export function App({
   });
 
   return (
-    <Box flexDirection="column" height={stdoutStream.rows || 24}>
+    <Box flexDirection="column" height={terminalSize.rows}>
+      {copy ? (
+        <CopyOverlay
+          lines={copy.lines}
+          cursor={copy.cursor}
+          anchor={copy.anchor}
+          scrollTop={copy.scrollTop}
+          contentHeight={copyContentRows}
+          width={terminalSize.columns}
+        />
+      ) : (
+        <>
       {/* 标题栏：有消息时单行无边框，无消息时完整欢迎大卡片 */}
       {messages.length === 0 && ui.streamingText === "" && ui.systemMessages.length === 0 ? (
         <Box flexDirection="row" justifyContent="center" marginBottom={0}>
@@ -557,6 +942,8 @@ export function App({
         disabled={ui.status === "running"}
         draft={inputDraft}
         workdir={agent.getWorkdir()}
+        initialValue={inputValueRef.current}
+        onChange={handleInputChange}
       />
 
       {/* 状态栏 */}
@@ -568,6 +955,8 @@ export function App({
         contextWindow={config.contextWindow}
         verboseTools={verboseTools}
       />
+        </>
+      )}
     </Box>
   );
 }
