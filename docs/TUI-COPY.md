@@ -228,10 +228,25 @@ bun test
 本分支实测（Windows，Bun 1.3.14）：
 
 - `tsc --noEmit`：通过；
-- `bun test packages/cli`：191 pass / 0 fail；
-- `bun test`：678 pass / 1 fail —— 唯一失败是 `packages/tools` 的
-  `bash tool > executes a simple command`，原因是当前 agent 沙箱禁止
-  `child_process` 管道（`spawn EPERM`），与本次改动无关；在普通终端应通过。
+- `bun test packages/cli`：194 pass / 0 fail（含 App 级复制模式集成测试）；
+- `bun test` 全仓：680 pass / 2 fail —— 两个失败在基线就存在，且都属当前
+  agent 沙箱/本机环境限制，与本次改动无关：
+  - `packages/tools > bash tool > executes a simple command`：沙箱禁止
+    `child_process` 管道（`spawn EPERM`）；
+  - `上下文管理器 > invalidateSystemPrompt: 清除缓存后重新加载`：本机
+    cwd/缓存相关，基线同样偶发失败。
+  在普通终端/CI 上应全部通过。
+
+合入 `refactor/cordis-graph-architecture` 后复测（可 spawn 环境，Windows，
+Bun 1.3.14）：
+
+- `tsc --noEmit`：通过（0 错）；
+- `bun test packages/cli`：**328 pass / 0 fail**（App 级复制测试已适配主线
+  App：mock agent 补 `getWorkdir`；退出断言从旧状态栏 `Session:` 改为新
+  Header + 输入框占位）；
+- `bun test` 全仓：**2132 pass / 0 fail**（基线 2075 + 复制相关 57 例）；
+- §9 的合并注意事项已按第 1 条落地：`chat-view.tsx` 滚轮上报改走
+  `setMouseReporting()`（原裸序列），复制模式挂起/恢复与滚轮互不打架。
 
 ## 9. 与滚轮补丁合并时的注意事项
 
