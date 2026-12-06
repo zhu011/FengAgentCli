@@ -548,6 +548,29 @@ export interface RuntimeEntryInput {
   enabled?: boolean;
 }
 
+/* ─── runtime 自动发现（GET /api/runtimes/available；发现/支持/探测三态分离） ── */
+
+/** 可用 runtime 条目（已注册 + 本机自动发现的 agent cli 合并列表） */
+export interface AvailableRuntime {
+  name: string;
+  /** 可执行（discovered 项为绝对路径或 PATH 名） */
+  command: string;
+  /** 建议注册参数 */
+  args?: string[];
+  /** 建议注册协议 */
+  protocol?: string;
+  /** 发现/探测到的版本（可空） */
+  version?: string;
+  /** 已在 runtimes.json 注册（可直接绑定） */
+  registered: boolean;
+  /** 支持作为运行时（false = 已安装但当前不支持派发，如下划协议的 cli） */
+  supported: boolean;
+  /** registered 项的探测态；`unsupported` = 发现但不支持 */
+  status?: "ok" | "unreachable" | "unprobed" | "unsupported";
+  /** 来源说明（PATH 扫描等，可选） */
+  detail?: string;
+}
+
 /** 表单「探测验证」的候选项探测结果（不落盘） */
 export interface RuntimeProbeResult {
   probeStatus: "ok" | "unreachable";

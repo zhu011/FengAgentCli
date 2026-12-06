@@ -48,6 +48,7 @@ import type {
   RollbackResponse,
   RuntimeEntryInput,
   RuntimeInfo,
+  AvailableRuntime,
   RuntimeProbeResult,
   Session,
   SessionMeta,
@@ -283,6 +284,13 @@ export class ApiClient {
     const res = await fetch(`${this.baseUrl}/api/runtimes/probe`, { method: "POST" });
     if (!res.ok) throw await this.toApiError(res, "Failed to probe runtimes");
     return (await res.json()) as RuntimeInfo[];
+  }
+
+  /** GET /api/runtimes/available — 可用 runtime（已注册 + 自动发现；接口未实现时 404 → 前端降级注册列表） */
+  async listAvailableRuntimes(): Promise<AvailableRuntime[]> {
+    const res = await fetch(`${this.baseUrl}/api/runtimes/available`);
+    if (!res.ok) throw await this.toApiError(res, "Failed to list available runtimes");
+    return (await res.json()) as AvailableRuntime[];
   }
 
   /** POST /api/runtimes — 添加 runtime（失败回 {error:{message,code}} 具体原因） */

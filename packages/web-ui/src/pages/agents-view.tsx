@@ -17,7 +17,7 @@ import {
   Plus,
   RefreshCw,
 } from "lucide-react";
-import type { ApiClient } from "../api/client.ts";
+import { ApiError, type ApiClient } from "../api/client.ts";
 import { AgentsMock, type AgentSource } from "../api/agents-mock.ts";
 import { McpPane } from "./mcp-pane.tsx";
 import type {
@@ -29,6 +29,7 @@ import type {
   AgentSkillMount,
   AgentTemplate,
   RuntimeInfo,
+  AvailableRuntime,
 } from "../api/types.ts";
 
 /** runtime 徽标样式 */
@@ -792,6 +793,65 @@ function AgentRunsPane({ source, client, id }: { source: AgentSource; client: Ap
   );
 }
 
+/* ────────────── runtime 绑定下拉（已注册 + 自动发现归一；发现/支持/探测三态分离） ────────────── */
+
+/** 绑定下拉条目（available 接口与注册表列表的归一形态） */
+interface RuntimeOption {
+  name: string;
+  /** 显示后缀（状态 / 版本 / 未注册标记） */
+  label: string;
+  /** 可绑定（discovered 且 unsupported 的项禁选，不冒充可绑定） */
+  bindable: boolean;
+  /** 未注册的 discovered 项：选中时先注册（预填字段） */
+  register?: { name: string; command: string; args?: string[]; protocol?: string };
+}
+
+/** available 接口条目 → 下拉条目 */
+function optionFromAvailable(a: AvailableRuntime): RuntimeOption {
+  const label = a.registered
+    ? a.status === "ok"
+      ? " · 在线"
+      : a.status === "unreachable"
+        ? " · 不可达"
+        : a.status === "unsupported"
+          ? " · 不支持"
+          : ""
+    : a.supported
+      ? `${a.version ? ` · ${a.version}` : ""} · 未注册，选中即注册`
+      : ` · 已安装 · 不支持${a.version ? `（${a.version}）` : ""}`;
+  return {
+    name: a.name,
+    label,
+    bindable: a.registered || a.supported,
+    ...(a.registered || !a.supported
+      ? {}
+      : {
+          register: {
+            name: a.name,
+            command: a.command,
+            ...(a.args?.length ? { args: a.args } : {}),
+            ...(a.protocol ? { protocol: a.protocol } : {}),
+          },
+        }),
+  };
+}
+
+/** 注册表卡片 → 下拉条目（available 接口未实现时的降级数据源） */
+function optionFromRuntimeInfo(r: RuntimeInfo): RuntimeOption {
+  return {
+    name: r.name,
+    label:
+      r.enabled === false
+        ? " · 已停用"
+        : r.probeStatus === "ok"
+          ? " · 在线"
+          : r.probeStatus === "unreachable"
+            ? " · 不可达"
+            : "",
+    bindable: true,
+  };
+}
+
 /* ────────────────────────────── 配置（指令编辑 + runtime 绑定） ────────────────────────────── */
 
 function AgentConfigPane({
@@ -810,9 +870,8 @@ function AgentConfigPane({
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  /** 可选 runtime 列表（已注册；null = 后端未就绪，降级手输。
-   *  DSH 的自动发现接口落地后在此并入 discovered 项。 */
-  const [runtimeOptions, setRuntimeOptions] = useState<RuntimeInfo[] | null>(null);
+  /** 可选 runtime 列表（已注册 + 自动发现归一；null = 后端未就绪，降级手输） */
+  const [dropdown, setDropdown] = useState<RuntimeOption[] | null>(null);
   const [manualMode, setManualMode] = useState(false);
 
   useEffect(() => {
@@ -822,10 +881,15 @@ function AgentConfigPane({
 
   useEffect(() => {
     void (async () => {
+      // 首选自动发现接口（已注册 + 本机 discovered 合并；未实现时 404 → 降级注册表列表）
       try {
-        setRuntimeOptions(await client.listRuntimes());
+        setDropdown((await client.listAvailableRuntimes()).map(optionFromAvailable));
+        return;
+      } catch { /* 降级 */ }
+      try {
+        setDropdown((await client.listRuntimes()).map(optionFromRuntimeInfo));
       } catch {
-        setRuntimeOptions(null); // 列表拉不到 → 手输模式（现有行为）
+        setDropdown(null); // 列表拉不到 → 手输模式（现有行为）
       }
     })();
   }, [client]);
@@ -846,16 +910,53 @@ function AgentConfigPane({
     }
   }
 
+  /**
+   * 绑定提交：discovered 未注册项先 `POST /api/runtimes` 注册（预填 name/command/
+   * args/protocol，409 = 已注册直接绑）；unsupported 项不冒充可绑定（下拉已禁用）。
+   */
+  async function commitBinding() {
+    const name = runtime.trim();
+    const opt = name === "" ? undefined : dropdown?.find((o) => o.name === name);
+    if (opt?.register) {
+      if (saving) return;
+      setSaving(true);
+      setErr(null);
+      setMsg(null);
+      try {
+        await client.createRuntime({
+          name: opt.register.name,
+          command: opt.register.command,
+          ...(opt.register.args?.length ? { args: opt.register.args } : {}),
+          ...(opt.register.protocol === "claude-stream-json"
+            ? { protocol: "claude-stream-json" as const }
+            : {}),
+        });
+        setMsg(`已注册 runtime「${opt.register.name}」，正在绑定…`);
+      } catch (e) {
+        const conflict = e instanceof ApiError && e.status === 409;
+        if (!conflict) {
+          setErr(e instanceof Error ? e.message : "注册 runtime 失败");
+          setSaving(false);
+          return;
+        }
+        // 409：说明已注册（available 数据过期），直接走绑定
+      } finally {
+        setSaving(false);
+      }
+    }
+    await save({ runtime: name || null });
+  }
+
   return (
     <div className="ag-form" data-testid="agent-config">
       {err && <div className="ag-page__hint ag-page__hint--error">{err}</div>}
       {msg && <div className="ag-page__hint">{msg}</div>}
 
-      {/* runtime 绑定（1:1；空 = 解绑，历史保留）—— 下拉选择已注册 runtime，高级模式手输 */}
+      {/* runtime 绑定（1:1；空 = 解绑，历史保留）—— 下拉：已注册 + 自动发现；高级模式手输 */}
       <div className="ag-form__row">
         <label className="ag-form__label" htmlFor="ag-rt">绑定 runtime（1:1；清空 = 解绑，历史保留）</label>
         <div style={{ display: "flex", gap: 8 }}>
-          {runtimeOptions !== null && !manualMode ? (
+          {dropdown !== null && !manualMode ? (
             <select
               id="ag-rt"
               className="ag-form__select"
@@ -864,13 +965,12 @@ function AgentConfigPane({
               onChange={(e) => setRuntime(e.target.value)}
             >
               <option value="">不绑定（解绑）</option>
-              {runtimeOptions.map((r) => (
-                <option key={r.name} value={r.name}>
-                  {r.name}
-                  {r.enabled === false ? " · 已停用" : r.probeStatus === "ok" ? " · 在线" : r.probeStatus === "unprobed" ? "" : " · 不可达"}
+              {dropdown.map((o) => (
+                <option key={o.name} value={o.name} disabled={!o.bindable}>
+                  {o.name}{o.label}
                 </option>
               ))}
-              {runtime !== "" && !runtimeOptions.some((r) => r.name === runtime) && (
+              {runtime !== "" && !dropdown.some((o) => o.name === runtime) && (
                 <option value={runtime}>{runtime}（列表外，保留）</option>
               )}
             </select>
@@ -895,13 +995,13 @@ function AgentConfigPane({
             type="button"
             className="ag-btn"
             disabled={saving}
-            onClick={() => void save({ runtime: runtime.trim() || null })}
+            onClick={() => void commitBinding()}
           >
             {saving ? <Loader2 className="ag-page__spin" size={14} aria-hidden="true" /> : null}
             保存绑定
           </button>
         </div>
-        {runtimeOptions !== null && !manualMode && runtimeOptions.length === 0 && (
+        {dropdown !== null && !manualMode && dropdown.length === 0 && (
           <div className="ag-page__hint">暂无已注册 runtime —— 到「团队 · 成员库」添加，或用「手输」直接填注册名。</div>
         )}
       </div>
