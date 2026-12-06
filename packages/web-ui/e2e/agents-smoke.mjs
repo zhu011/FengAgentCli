@@ -102,6 +102,14 @@ try {
     md !== null && md.includes("代码编写") && cfg !== null,
   );
 
+  // 绑定下拉数据源：注册一个 runtime（不探测，快）——配置页下拉应能选到它
+  const rtAdd = await fetch(`${BASE}/api/runtimes`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "pick-me", command: process.execPath, args: ["--version"] }),
+  });
+  check("前置：注册 runtime pick-me（供下拉选择）", rtAdd.status === 201);
+
   // ② 重名 409 + 非法 id 前端校验
   await page.locator("button", { hasText: "创建智能体" }).click();
   await page.locator("#ag-id").fill("Bad ID");
@@ -140,6 +148,30 @@ try {
     null, { timeout: 8000 },
   );
   check("指令保存 → agent.md 落盘", (agentMd("coder-bot") ?? "").includes("自定义指令"));
+
+  // ④b runtime 绑定下拉：选项来自已注册列表，选择即绑定（落盘）；空项解绑
+  await page.waitForSelector('[data-testid="runtime-select"]', { timeout: 5000 });
+  const selectText = await page.locator('[data-testid="runtime-select"]').textContent();
+  check("绑定下拉：列出已注册 runtime（pick-me）", (selectText ?? "").includes("pick-me"));
+  await page.locator('[data-testid="runtime-select"]').selectOption("pick-me");
+  await page.locator("button", { hasText: "保存绑定" }).click();
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="agent-config"] .ag-page__hint')?.textContent?.includes("已保存"),
+    null, { timeout: 8000 },
+  );
+  check("下拉选择 pick-me → 绑定落盘 agent.md frontmatter", (agentMd("coder-bot") ?? "").includes("runtime: pick-me"));
+  // 等 onChanged → detail 刷新把 select 回填为 pick-me（避免与重置竞态），再解绑
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="runtime-select"]')?.value === "pick-me",
+    null, { timeout: 8000 },
+  );
+  await page.locator('[data-testid="runtime-select"]').selectOption("");
+  await page.locator("button", { hasText: "保存绑定" }).click();
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="agent-config"] .ag-page__hint')?.textContent?.includes("已保存"),
+    null, { timeout: 8000 },
+  );
+  check("下拉空项 → 解绑（frontmatter 无 runtime 行）", !(agentMd("coder-bot") ?? "").includes("runtime: pick-me"));
 
   // ⑤ 运行历史 + 状态中文映射（真后端空数据）
   await page.locator('.tm-subnav__chip', { hasText: "运行历史" }).click();

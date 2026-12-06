@@ -28,6 +28,7 @@ import type {
   RunCleanupResult,
   AgentSkillMount,
   AgentTemplate,
+  RuntimeInfo,
 } from "../api/types.ts";
 
 /** runtime 徽标样式 */
@@ -809,11 +810,25 @@ function AgentConfigPane({
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  /** 可选 runtime 列表（已注册；null = 后端未就绪，降级手输。
+   *  DSH 的自动发现接口落地后在此并入 discovered 项。 */
+  const [runtimeOptions, setRuntimeOptions] = useState<RuntimeInfo[] | null>(null);
+  const [manualMode, setManualMode] = useState(false);
 
   useEffect(() => {
     setInstructions(detail.instructions);
     setRuntime(detail.runtime ?? "");
   }, [detail]);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        setRuntimeOptions(await client.listRuntimes());
+      } catch {
+        setRuntimeOptions(null); // 列表拉不到 → 手输模式（现有行为）
+      }
+    })();
+  }, [client]);
 
   async function save(patch: Parameters<AgentSource["updateAgent"]>[1]) {
     if (saving) return;
@@ -836,17 +851,46 @@ function AgentConfigPane({
       {err && <div className="ag-page__hint ag-page__hint--error">{err}</div>}
       {msg && <div className="ag-page__hint">{msg}</div>}
 
-      {/* runtime 绑定（1:1；空 = 解绑，历史保留） */}
+      {/* runtime 绑定（1:1；空 = 解绑，历史保留）—— 下拉选择已注册 runtime，高级模式手输 */}
       <div className="ag-form__row">
         <label className="ag-form__label" htmlFor="ag-rt">绑定 runtime（1:1；清空 = 解绑，历史保留）</label>
         <div style={{ display: "flex", gap: 8 }}>
-          <input
-            id="ag-rt"
-            className="ag-form__select"
-            value={runtime}
-            placeholder="runtime 注册名（对应成员库）"
-            onChange={(e) => setRuntime(e.target.value)}
-          />
+          {runtimeOptions !== null && !manualMode ? (
+            <select
+              id="ag-rt"
+              className="ag-form__select"
+              value={runtime}
+              data-testid="runtime-select"
+              onChange={(e) => setRuntime(e.target.value)}
+            >
+              <option value="">不绑定（解绑）</option>
+              {runtimeOptions.map((r) => (
+                <option key={r.name} value={r.name}>
+                  {r.name}
+                  {r.enabled === false ? " · 已停用" : r.probeStatus === "ok" ? " · 在线" : r.probeStatus === "unprobed" ? "" : " · 不可达"}
+                </option>
+              ))}
+              {runtime !== "" && !runtimeOptions.some((r) => r.name === runtime) && (
+                <option value={runtime}>{runtime}（列表外，保留）</option>
+              )}
+            </select>
+          ) : (
+            <input
+              id="ag-rt"
+              className="ag-form__select"
+              value={runtime}
+              placeholder="runtime 注册名（对应成员库）"
+              onChange={(e) => setRuntime(e.target.value)}
+            />
+          )}
+          <button
+            type="button"
+            className="ag-btn ag-btn--ghost"
+            title={manualMode ? "切回下拉选择" : "下拉没有想要的？手动输入 runtime 注册名"}
+            onClick={() => setManualMode((v) => !v)}
+          >
+            {manualMode ? "切回下拉" : "手输"}
+          </button>
           <button
             type="button"
             className="ag-btn"
@@ -857,6 +901,9 @@ function AgentConfigPane({
             保存绑定
           </button>
         </div>
+        {runtimeOptions !== null && !manualMode && runtimeOptions.length === 0 && (
+          <div className="ag-page__hint">暂无已注册 runtime —— 到「团队 · 成员库」添加，或用「手输」直接填注册名。</div>
+        )}
       </div>
 
       {/* 指令（= agent.md 正文 / system prompt） */}
