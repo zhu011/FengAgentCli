@@ -56,6 +56,8 @@ import { digestResult } from "@fengagent/core";
 import { createLogger, generateId } from "@fengagent/shared";
 import { AgentRuntimeRegistry } from "./agent-runtimes.ts";
 import type { RuntimeEntryInput, RuntimeInfo } from "./agent-runtimes.ts";
+import { discoverAgentClis, mergeAvailableRuntimes } from "./agent-discovery.ts";
+import type { AvailableRuntime } from "./agent-discovery.ts";
 import {
   AgentRuntimeBindingError,
   resolveRuntimeForAgent,
@@ -398,6 +400,20 @@ export class AgentTaskService {
   /** runtime 卡片（含近 24h 任务数；只读缓存，不触发探测） */
   listRuntimes(): RuntimeInfo[] {
     return this.registry.list(this.taskCounts());
+  }
+
+  /**
+   * 可选 runtime 列表 = 注册表 ∪ 本机 PATH 发现（前端绑定下拉 / 「添加 runtime」用）。
+   *
+   * **只扫 PATH，零 spawn**：发现的只是「装了」；`supported` 看协议、`probeStatus`
+   * 看是否真握手过，三者分开。版本/握手必须显式探测（`POST /api/runtimes/:name/probe`），
+   * 延续「团队可选 + 懒探测」语义（避开 dsh ~13s 冷启）。
+   *
+   * @param options - `refresh: true` 绕过 30s 发现缓存重扫 PATH
+   */
+  listAvailableRuntimes(options: { refresh?: boolean } = {}): AvailableRuntime[] {
+    const discovered = discoverAgentClis(options.refresh === true ? { refresh: true } : {});
+    return mergeAvailableRuntimes(this.registry.list(this.taskCounts()), discovered);
   }
 
   /**

@@ -6,6 +6,7 @@
  * | 方法 | 路径 | 作用 |
  * |---|---|---|
  * | GET | `/api/runtimes` | runtime 卡片数组（默认按需探测：回缓存 + 后台真探；`?probe=1` 等探测结果；`?cached=1` 只读缓存） |
+ * | GET | `/api/runtimes/available` | 注册表 ∪ 本机 PATH 发现（只扫 PATH，**零 spawn**；`?refresh=1` 绕过发现缓存）——前端绑定下拉 / 「添加 runtime」用；字段：`source/registered/installed/supported/status` |
  * | GET | `/api/runtimes/protocols` | 表单可选的启动协议（+ 已知但未实现的） |
  * | POST | `/api/runtimes` | 新增 runtime（`{name,command,args?,protocol?,env?,enabled?}`；`probe=true` 先探测） |
  * | PATCH | `/api/runtimes/:name` | 编辑 runtime（只改 body 里出现的字段） |
@@ -118,6 +119,15 @@ export function createRuntimeRoutes(service: AgentTaskService): Hono {
       note: "dispatch 只实现了 acp 与 claude-stream-json；其它协议（如 opencode 的 run --json）会被明确拒绝。",
     }),
   );
+
+  // GET /available — 注册表 ∪ PATH 自动发现（前端下拉 / 「添加 runtime」的数据源）
+  //   只扫 PATH（statSync），**零 spawn**：版本/握手必须点「探测」（POST /:name/probe）；
+  //   ?refresh=1 绕过 30s 发现缓存（刚装完 CLI 想立刻看到时用）。
+  //   静态路由先于 /:name，避免被当成注册名。
+  app.get("/available", (c) => {
+    const refresh = c.req.query("refresh") === "1" || c.req.query("refresh") === "true";
+    return c.json(service.listAvailableRuntimes({ refresh }));
+  });
 
   // GET / — runtime 卡片（探测**懒加载**：进「团队 / 智能体 / 运行时」页才走到这里）
   //   默认：立刻回缓存 + 后台按需探测一次（首屏可能是灰态「未探测」，探完由列表刷新带出）；

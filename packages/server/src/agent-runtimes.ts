@@ -23,11 +23,12 @@
  * `fengagent acp`（本仓库自身）。探测超时因此给到 20s。
  */
 
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { createRuntimeDriver } from "@fengagent/agent";
 import type { RuntimeProtocol } from "@fengagent/agent";
 import { createLogger } from "@fengagent/shared";
+import { resolveExecutable } from "./executable-path.ts";
 
 const log = createLogger("agent-runtimes");
 
@@ -930,39 +931,6 @@ function ensureExecutable(command: string): void {
     "command_not_found",
     `命令不存在: ${command}（PATH 里找不到可执行文件；装了但没进 PATH 的话，请填绝对路径）`,
   );
-}
-
-/** PATH 解析（Windows 按 PATHEXT 补后缀；找不到返回 null） */
-function resolveExecutable(command: string): string | null {
-  const exts =
-    process.platform === "win32"
-      ? (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((ext) => ext !== "")
-      : [""];
-  const withExts = (path: string): string[] => {
-    if (process.platform !== "win32") return [path];
-    const lower = path.toLowerCase();
-    if (exts.some((ext) => lower.endsWith(ext.toLowerCase()))) return [path];
-    // PATH 里找到的是无后缀 shim 时，Windows 实际要的是 .cmd/.exe 那份
-    return exts.map((ext) => `${path}${ext.toLowerCase()}`);
-  };
-
-  const candidates: string[] = [];
-  if (isAbsolute(command) || command.includes("/") || command.includes("\\")) {
-    candidates.push(...withExts(command));
-  } else {
-    for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-      if (dir.trim() === "") continue;
-      candidates.push(...withExts(join(dir, command)));
-    }
-  }
-  for (const candidate of candidates) {
-    try {
-      if (statSync(candidate).isFile()) return candidate;
-    } catch {
-      // 不存在就试下一个
-    }
-  }
-  return null;
 }
 
 /**

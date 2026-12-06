@@ -39,6 +39,7 @@
 |---|---|---|
 | GET | `/api/runtimes` | `RuntimeInfo[]`。`?probe=1` 先真探测再返回 |
 | GET | `/api/runtimes/protocols` | 表单可选协议（支持的 + 已知但未实现的） |
+| GET | `/api/runtimes/available` | 注册表 ∪ 本机 PATH 发现（**零 spawn**；`?refresh=1` 绕过 30s 发现缓存）→ `AvailableRuntime[]`，见 §7.2 |
 | POST | `/api/runtimes` | 新增 runtime（`name/command/args?/protocol?/env?/enabled?`；`probe=true` 先探测）→ 201 `RuntimeInfo[]` |
 | PATCH | `/api/runtimes/:name` | 编辑（只改 body 里出现的字段；注册名不可改）→ `RuntimeInfo[]` |
 | DELETE | `/api/runtimes/:name` | 删除 → `RuntimeInfo[]` |
@@ -197,6 +198,47 @@ createdAt, dispatchedAt?, startedAt?, finishedAt?, durationMs?, acpSessionId?`�
 - **探测失败归类**：`credentials_missing`（目标自报缺 key / 未登录）、`handshake_failed`（不是所选协议，
   带 stderr 尾巴）、`spawn_failed`（EINVAL/EACCES）、`command_not_found`、`probe_timeout`。
   `RuntimeInfo` 上同时给 `probeError`（人话）与 `probeErrorCode`（分类）。
+
+### 7.2 本机发现：`GET /api/runtimes/available`
+
+「这台电脑上装了哪些 agent cli」= **注册表 ∪ PATH 枚举**。前端的绑定下拉与「添加 runtime」
+都读这一份；`source` 区分来源，`registered` 决定是「直接绑定」还是「先注册再绑定」。
+
+```jsonc
+[{
+  "name": "traecli",
+  "source": "discovered",        // registered | discovered
+  "command": "C:\\Users\\…\\traecli.exe",  // 解析到的真实路径（Windows 带 .cmd/.exe）
+  "args": ["acp", "serve"],
+  "protocol": "acp",
+  "registered": false,           // 是否已进 runtimes.json
+  "installed": true,             // PATH 里在不在（注册项也可能被卸载）
+  "supported": true,             // dispatch 有没有实现这个协议
+  "status": "unprobed",          // ok | unreachable | unprobed | unsupported
+  "probeStatus": "unprobed",     // 与 status 分开：unsupported 不看探测
+  "detail": "PATH 扫描发现（未注册）：选中即可一键注册并绑定。"
+}, {
+  "name": "codex",
+  "source": "discovered",
+  "supported": false,
+  "status": "unsupported",       // 列出来，但不冒充可绑定
+  "detail": "codex 走 app-server（自有 JSON-RPC），dispatch 还没实现…"
+}]
+```
+
+- **三个信号独立**：`installed`（PATH）× `supported`（协议）× `probeStatus`（握手），
+  不合成一个布尔 —— 用户要能区分「没装」「装了但还不能派发」「装了、支持、但还没探」。
+- **懒发现**：进对应页才扫（`statSync`，几十毫秒），启动不扫；结果按 PATH/PATHEXT 缓存 30s。
+  **列表接口零 spawn**：`--version`/`initialize` 只在「探测」时跑（`POST /api/runtimes/:name/probe`）。
+- **发现范围**：`fengagent` / `dsh` / `kimi` / `claude` / `traecli`（可派发）；
+  `codex` / `opencode` / `gemini`（认识但协议未实现，`status: "unsupported"`）。
+  可以在 `agent-discovery.ts` 的 `KNOWN_AGENT_CLIS` 里加一行来扩展。
+- **去重**：同名 / 同一可执行文件的发现项不重复列，注册项优先。
+- **Windows**：裸命令按 `PATHEXT` 补后缀，返回的是真实 `.cmd`/`.exe` 路径（npm 全局安装的
+  `claude.cmd` 不会被误报成无后缀 shim）。
+- **一键注册 + 绑定**（前端）：选 discovered 项 → `POST /api/runtimes`（用该条
+  `name/command/args/protocol` 预填）→ 成功即 `PATCH /api/agents/:id {runtime}`；
+  重名 `409` 视为已注册，直接绑定。探测徽标靠 `POST /api/runtimes/:name/probe` 变绿。
 
 ## 8. `dispatch_task` 工具
 
