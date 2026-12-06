@@ -1,8 +1,9 @@
 // 本机 agent CLI 自动发现 e2e — 真后端（`GET /api/runtimes/available` + 发现→注册→绑定→探测）。
-// 用法：bun packages/web-ui/e2e/runtime-discovery-smoke.mjs（或 bun run smoke:discovery）
+// 用法：node packages/web-ui/e2e/runtime-discovery-smoke.mjs（或 bun run smoke:discovery）
 //
-// 为什么用 bun 跑：夹具是 TypeScript（packages/agent/src/__tests__/fixtures），
-// 桩 CLI 要 `bun <fixture>` 才能拉起；node 跑不了 .ts。
+// 桩 CLI 用 `where bun` 解析出的 bun 拉起夹具（不再依赖 process.execPath），
+// 因此本文件在 node（playwright/Windows 兼容）与 bun 下都能跑；
+// 浏览器段（⑧-⑪）需要 playwright，用 node 跑。
 //
 // 覆盖（真端到端，不烧真实模型）：
 //   ① 进页只扫 PATH：claude / kimi / traecli 各出一条 discovered（真实 .cmd 路径），
@@ -13,16 +14,31 @@
 //   ⑤ 绑定 → PATCH /api/agents/:id {runtime} → agent.md 真落盘；
 //   ⑥ 探测 → POST /api/runtimes/:name/probe → probeStatus=ok（桩进程真跑过，marker 出现）；
 //   ⑦ 再看列表：这三条变成 source=registered / status=ok（发现与注册合流，不重复列）。
+//   ⑧ 浏览器下拉（KG）：配置页下拉列出 discovered fengagent（「未注册，选中即注册」）；
+//   ⑨ gemini 选项「已安装 · 不支持」且禁选；选中 fengagent → 保存绑定 →
+//      前端自动注册（POST /api/runtimes）+ 绑定落盘 agent.md；
+//   ⑩ 探测变绿 → available 合流 registered/ok 不重复；成员库卡片在线。
 //
 // 隔离：临时 FENG_DATA_DIR + 临时 PATH 桩目录（桩目录在前，本机真 claude/kimi 不会抢）。
-import { spawn } from "node:child_process";
+import { spawn, execSync } from "node:child_process";
 import { delimiter, join } from "node:path";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { chromium } from "playwright";
 
 const REPO = process.env.FENG_REPO ?? "D:/AgentCode/FengAgentCli";
 const PORT = 4231;
 const BASE = `http://127.0.0.1:${PORT}`;
+const OUT = process.env.E2E_SHOT_DIR ?? join(REPO, ".verify-discovery");
+
+/** 桩 CLI 用 bun 拉起 TS 夹具；node 跑时 process.execPath 是 node，得显式找 bun */
+function resolveBun() {
+  try {
+    return execSync("where bun", { windowsHide: true }).toString().split(/\r?\n/)[0].trim();
+  } catch {
+    return "bun";
+  }
+}
 
 const dataRoot = mkdtempSync(join(tmpdir(), "feng-discovery-e2e-data-"));
 const stubDir = mkdtempSync(join(tmpdir(), "feng-discovery-e2e-bin-"));
@@ -43,7 +59,7 @@ const CLAUDE_FIXTURE = join(REPO, "packages/agent/src/__tests__/fixtures/fake-cl
  * @param {boolean} touchMarker 被执行时写 marker（用来证明「列表零 spawn / 探测真 spawn」）
  */
 function writeStub(name, fixture, touchMarker) {
-  const bun = process.execPath;
+  const bun = resolveBun();
   if (process.platform === "win32") {
     const file = join(stubDir, `${name}.cmd`);
     const lines = ["@echo off"];
@@ -66,6 +82,8 @@ const stubs = {
   kimi: writeStub("kimi", ACP_FIXTURE, true),
   traecli: writeStub("traecli", ACP_FIXTURE, true),
   gemini: writeStub("gemini", ACP_FIXTURE, false),
+  // KG 浏览器段专用：API 段不注册它，保持 discovered 到浏览器下拉里再消费
+  fengagent: writeStub("fengagent", ACP_FIXTURE, false),
 };
 
 const serverProc = spawn("bun", [join(REPO, "packages/server/src/entry.ts")], {
@@ -215,6 +233,78 @@ try {
       item?.source === "registered" && item?.registered === true && item?.status === "ok" && count === 1,
       JSON.stringify({ source: item?.source, status: item?.status, count }),
     );
+  }
+
+  // ──────────────────────────────────────────────
+  // ⑧-⑩ 浏览器全链（KG）：下拉 discovered → 选中即注册+绑定 → 探测变绿 → 合流
+  // ──────────────────────────────────────────────
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    const uiBot = await sendJson("/api/agents", "POST", { id: "ui-bot", displayName: "下拉绑定测试员" });
+    check("⑧ 前置：创建智能体 ui-bot", uiBot.status === 201, `status=${uiBot.status}`);
+
+    await page.goto(`${BASE}/?view=teams&sub=agents`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-agent-id="ui-bot"]', { timeout: 15_000 });
+    await page.locator('[data-agent-id="ui-bot"]').click();
+    await page.waitForSelector('[data-testid="agent-overview"]', { timeout: 8000 });
+    await page.locator('.tm-subnav__chip', { hasText: "配置" }).click();
+    await page.waitForSelector('[data-testid="runtime-select"]', { timeout: 8000 });
+
+    // ⑧ 下拉：discovered fengagent（未注册标记）+ 已注册三条（在线）
+    const fengOpt = await page.locator('[data-testid="runtime-select"] option[value="fengagent"]').textContent();
+    check("⑧ 下拉出现 discovered fengagent（未注册，选中即注册）",
+      (fengOpt ?? "").includes("未注册，选中即注册"), fengOpt ?? "");
+    const kimiOpt = await page.locator('[data-testid="runtime-select"] option[value="kimi"]').textContent();
+    check("⑧b 已注册项带探测态（kimi · 在线）", (kimiOpt ?? "").includes("在线"), kimiOpt ?? "");
+
+    // ⑨ gemini：已安装 · 不支持，且禁选
+    const gemini = page.locator('[data-testid="runtime-select"] option[value="gemini"]');
+    check("⑨ gemini 选项「已安装 · 不支持」且禁选（不冒充可绑定）",
+      ((await gemini.textContent()) ?? "").includes("已安装 · 不支持") && (await gemini.isDisabled()),
+      (await gemini.textContent()) ?? "");
+
+    // ⑨b 选中 fengagent → 保存绑定（前端自动 POST /api/runtimes 注册 + PATCH 绑定）
+    await page.locator('[data-testid="runtime-select"]').selectOption("fengagent");
+    await page.locator("button", { hasText: "保存绑定" }).click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="agent-config"] .ag-page__hint')?.textContent?.includes("已保存"),
+      null, { timeout: 8000 },
+    );
+    check("⑨b 选中 fengagent → 前端自动注册 + 绑定落盘 agent.md",
+      (agentMd("ui-bot") ?? "").includes("runtime: fengagent"), (agentMd("ui-bot") ?? "").slice(0, 80));
+
+    // ⑩ 探测变绿 → available 合流 registered/ok 不重复
+    const probed = await sendJson("/api/runtimes/fengagent/probe", "POST", {});
+    check("⑩ fengagent 探测变绿（probeStatus=ok）",
+      probed.status === 200 && probed.body?.probeStatus === "ok",
+      JSON.stringify({ status: probed.status, probeStatus: probed.body?.probeStatus, error: probed.body?.probeError }));
+    const merged = await getJson("/api/runtimes/available?refresh=1");
+    const fengEntries = (merged.body ?? []).filter((e) => e.name === "fengagent");
+    check("⑩b available 合流：fengagent 单条 registered/ok（不重复列）",
+      fengEntries.length === 1 && fengEntries[0]?.registered === true && fengEntries[0]?.status === "ok",
+      JSON.stringify(fengEntries.map((e) => ({ registered: e.registered, status: e.status }))));
+
+    // ⑩c 成员库：fengagent 卡片渲染
+    await page.goto(`${BASE}/?view=teams&sub=members`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-runtime-name="fengagent"]', { timeout: 15_000 });
+    check("⑩c 成员库：fengagent 注册卡片渲染", true);
+    mkdirSync(OUT, { recursive: true });
+    await page.screenshot({ path: join(OUT, "discovery-members.png"), fullPage: true });
+
+    // ⑩d 重进配置页：fengagent 已是注册项（在线），不再带「未注册」
+    await page.goto(`${BASE}/?view=teams&sub=agents`, { waitUntil: "domcontentloaded" });
+    await page.locator('[data-agent-id="ui-bot"]').click();
+    await page.waitForSelector('[data-testid="agent-overview"]', { timeout: 8000 });
+    await page.locator('.tm-subnav__chip', { hasText: "配置" }).click();
+    await page.waitForSelector('[data-testid="runtime-select"]', { timeout: 8000 });
+    const fengAfter = await page.locator('[data-testid="runtime-select"] option[value="fengagent"]').textContent();
+    check("⑩d 重进下拉：fengagent 已为注册项（在线，无未注册标记）",
+      !(fengAfter ?? "").includes("未注册") && (fengAfter ?? "").includes("在线"), fengAfter ?? "");
+    await page.screenshot({ path: join(OUT, "discovery-config-dropdown.png"), fullPage: true });
+    check("截图完成", true);
+  } finally {
+    await browser.close().catch(() => {});
   }
 } catch (err) {
   console.error("E2E 异常:", err);
