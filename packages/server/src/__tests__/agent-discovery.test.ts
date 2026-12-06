@@ -242,7 +242,13 @@ describe("GET /api/runtimes/available", () => {
         },
       ],
     });
-    service = new AgentTaskService({ dataRoot: dir, registry, recoverOnStart: false });
+    service = new AgentTaskService({
+      dataRoot: dir,
+      registry,
+      recoverOnStart: false,
+      // 构造不再 mkdir（缺陷 1）；显式指派发目录，不碰真实 HOME
+      defaultCwd: join(dir, "dispatch-workspace"),
+    });
     app = createRuntimeRoutes(service);
   });
 
@@ -305,5 +311,62 @@ describe("GET /api/runtimes/available", () => {
 
     const refreshed = (await (await app.request("/available?refresh=1")).json()) as AvailableRuntime[];
     expect(refreshed.some((item) => item.name === "gemini")).toBe(true);
+  });
+});
+
+describe("本机 agent CLI 发现 — merge 信号同源（缺陷 3）", () => {
+  test("注册项 installed 按注入的 PATH/PATHEXT/平台判定，与 discovery 一套信号", () => {
+    const dir = mkdtempSync(join(tmpdir(), "feng-merge-signal-"));
+    try {
+      writeStub(dir, "signal-cli");
+      const registered: RuntimeInfo[] = [
+        runtimeInfo({ name: "signal-cli", command: "signal-cli", executable: "signal-cli", protocol: "acp" }),
+      ];
+      // 真实 PATH 上没有 signal-cli → installed:false
+      const realPath = mergeAvailableRuntimes(registered, []);
+      expect(realPath.find((i) => i.name === "signal-cli")?.installed).toBe(false);
+      // 注入桩目录（与 discovery 同源的信号）→ installed:true
+      const injected = mergeAvailableRuntimes(registered, [], {
+        path: dir,
+        pathext: ".CMD",
+        platform: "win32",
+      });
+      expect(injected.find((i) => i.name === "signal-cli")?.installed).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("派发目录懒创建（缺陷 1：HOME 不可写不再 404）", () => {
+  test("构造不 mkdir：defaultCwd 指向必败路径也不抛；派发时回退数据根内", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "feng-lazy-mkdir-"));
+    // 占位：defaultCwd 的父级是一个「文件」→ mkdirSync 必败
+    const blocker = join(dir, "blocker");
+    writeFileSync(blocker, "not a directory", "utf-8");
+    try {
+      let service: AgentTaskService | undefined;
+      // 构造不得因目录建不了而抛（旧实现会炸，路由整组 404）
+      expect(() => {
+        service = new AgentTaskService({
+          dataRoot: dir,
+          recoverOnStart: false,
+          defaultCwd: join(blocker, "under", "file"),
+        });
+      }).not.toThrow();
+
+      // 派发路径走 ensureDispatchCwd：中立目录失败 → 回退 dataRoot/dispatch-workspace
+      // （池任务不 spawn，纯落库——正好只验证目录回退）
+      const pool = await service!.submit({ content: "懒创建回退验证", claimPolicy: "pool" });
+      expect(pool.status).toBe("created");
+      expect(existsSync(join(dir, "dispatch-workspace"))).toBe(true);
+
+      return service!.close().then(() => {
+        rmSync(dir, { recursive: true, force: true });
+      });
+    } catch (err) {
+      rmSync(dir, { recursive: true, force: true });
+      throw err;
+    }
   });
 });

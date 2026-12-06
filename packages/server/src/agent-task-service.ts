@@ -329,6 +329,8 @@ export class AgentTaskService {
   readonly agentRegistry: AgentRegistry | undefined;
   private readonly ledger: OperationLedger | undefined;
   private readonly defaultCwd: string;
+  /** HOME 不可写时 ensureDispatchCwd() 的回退目录（数据根内，必定可写） */
+  private readonly fallbackCwd: string;
   private readonly requestTimeoutMs: number;
   private readonly promptTimeoutMs: number;
   private readonly permissionPolicy: NonNullable<AgentTaskServiceOptions["permissionPolicy"]>;
@@ -356,6 +358,8 @@ export class AgentTaskService {
     this.requestTimeoutMs = options.requestTimeoutMs ?? 120_000;
     this.promptTimeoutMs = options.promptTimeoutMs ?? 600_000;
     this.defaultCwd = options.defaultCwd ?? neutralDispatchCwd(options.dataRoot);
+    // HOME 不可写时的回退（数据根一定可写——任务库就在里面）
+    this.fallbackCwd = join(options.dataRoot, "dispatch-workspace");
     this.ledger = options.ledger;
     this.agentRegistry = options.agentRegistry;
     this.permissionPolicy = options.permissionPolicy ?? (() => "deny");
@@ -364,7 +368,10 @@ export class AgentTaskService {
     this.poolScope = options.pool?.scope;
     this.mcpServersFor = options.mcpServersFor;
     this.leaseMs = Math.max(1_000, options.pool?.leaseMs ?? 10 * 60_000);
-    mkdirSync(this.defaultCwd, { recursive: true });
+    // 注意：**不在构造里 mkdir**（缺陷 1）。构造失败会让整个服务挂不上
+    // （/api/runtimes*、/api/agent-tasks 全 404），读接口不该依赖派发前置
+    // 条件——目录改到派发时懒创建（ensureDispatchCwd），HOME 不可写时回退
+    // 数据根内。
 
     this.store =
       options.store ?? new AgentTaskStore(join(options.dataRoot, "agent-tasks.db"));
@@ -411,6 +418,25 @@ export class AgentTaskService {
    *
    * @param options - `refresh: true` 绕过 30s 发现缓存重扫 PATH
    */
+  /**
+   * 派发用 cwd（懒创建，缺陷 1）：中立目录优先；HOME 不可写（只读/被拦/盘满）
+   * 时回退数据根内——读接口不依赖派发前置条件，派发也不因目录建不了而丢任务。
+   * 每次派发都幂等 mkdir（已存在时零开销）。
+   */
+  private ensureDispatchCwd(): string {
+    try {
+      mkdirSync(this.defaultCwd, { recursive: true });
+      return this.defaultCwd;
+    } catch (err) {
+      log.warn(
+        "submit",
+        `中立派发目录不可写（${err instanceof Error ? err.message : String(err)}），回退数据根内: ${this.fallbackCwd}`,
+      );
+      mkdirSync(this.fallbackCwd, { recursive: true });
+      return this.fallbackCwd;
+    }
+  }
+
   listAvailableRuntimes(options: { refresh?: boolean } = {}): AvailableRuntime[] {
     const discovered = discoverAgentClis(options.refresh === true ? { refresh: true } : {});
     return mergeAvailableRuntimes(this.registry.list(this.taskCounts()), discovered);
@@ -740,7 +766,7 @@ export class AgentTaskService {
       runtime: target.runtime,
       ...(target.agentId === undefined ? {} : { agentId: target.agentId }),
       content: request.content,
-      cwd: request.cwd ?? this.defaultCwd,
+      cwd: request.cwd ?? this.ensureDispatchCwd(),
       ...(request.fromSession === undefined ? {} : { fromSession: request.fromSession }),
       ...(request.groupId === undefined ? {} : { groupId: request.groupId }),
       ...(request.idempotencyKey === undefined
@@ -781,7 +807,7 @@ export class AgentTaskService {
     const { task, reused } = this.store.create({
       runtime,
       content: request.content,
-      cwd: request.cwd ?? this.defaultCwd,
+      cwd: request.cwd ?? this.ensureDispatchCwd(),
       claimPolicy: "pool",
       ...(poolScope === "" ? {} : { poolScope }),
       ...((request.skillTags ?? []).length === 0 ? {} : { skillTags: request.skillTags }),

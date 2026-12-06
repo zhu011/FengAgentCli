@@ -300,9 +300,10 @@ try {
       JSON.stringify({ status: probed.status, probeStatus: probed.body?.probeStatus, error: probed.body?.probeError }));
     const merged = await getJson("/api/runtimes/available?refresh=1");
     const fengEntries = (merged.body ?? []).filter((e) => e.name === "fengagent");
-    check("⑩b available 合流：fengagent 单条 registered/ok（不重复列）",
-      fengEntries.length === 1 && fengEntries[0]?.registered === true && fengEntries[0]?.status === "ok",
-      JSON.stringify(fengEntries.map((e) => ({ registered: e.registered, status: e.status }))));
+    check("⑩b available 合流：fengagent 单条 registered/ok（不重复列）+ 探测版本回填",
+      fengEntries.length === 1 && fengEntries[0]?.registered === true && fengEntries[0]?.status === "ok"
+        && typeof fengEntries[0]?.version === "string" && fengEntries[0].version !== "",
+      JSON.stringify(fengEntries.map((e) => ({ registered: e.registered, status: e.status, version: e.version }))));
 
     // ⑩c 成员库：fengagent 卡片渲染
     await page.goto(`${BASE}/?view=teams&sub=members`, { waitUntil: "domcontentloaded" });

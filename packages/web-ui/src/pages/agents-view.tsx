@@ -810,7 +810,7 @@ interface RuntimeOption {
 function optionFromAvailable(a: AvailableRuntime): RuntimeOption {
   const label = a.registered
     ? a.status === "ok"
-      ? " · 在线"
+      ? ` · 在线${a.version ? `（${a.version}）` : ""}`
       : a.status === "unreachable"
         ? " · 不可达"
         : a.status === "unsupported"

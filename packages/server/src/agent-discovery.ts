@@ -51,7 +51,7 @@ export interface KnownAgentCli {
  * （NDJSON JSON-RPC 长驻）与 `claude -p --output-format stream-json`（一次性事件流）；
  * `traecli acp serve` 是 ACP 服务端（`traecli acp --help` 只有 serve 一个子命令）。
  *
- * 后三条我们认识但 dispatch 还没实现对应客户端，因此只列 `unsupported`：
+ * 后五条我们认识但 dispatch 还没实现对应客户端，因此只列 `unsupported`：
  * - `codex app-server`：自有 JSON-RPC；
  * - `opencode run --json`：一次性事件流；
  * - `gemini`：multica 自己也没有这个 provider，FengAgentCli 没有驱动。
@@ -127,6 +127,26 @@ export const KNOWN_AGENT_CLIS: readonly KnownAgentCli[] = [
     supported: false,
     unsupportedReason:
       "gemini CLI 没有对应的运行时驱动，装上也不能派发（multica 自身也没有 gemini provider）。",
+  },
+  {
+    name: "hermes",
+    label: "Hermes Agent",
+    command: "hermes",
+    args: [],
+    protocol: "hermes-agent",
+    supported: false,
+    unsupportedReason:
+      "hermes 是 Multica 侧的 agent 运行时（自有协议），FengAgentCli 的 dispatch 没有对应驱动，装上也不能派发。",
+  },
+  {
+    name: "openclaw",
+    label: "OpenClaw",
+    command: "openclaw",
+    args: [],
+    protocol: "openclaw-cli",
+    supported: false,
+    unsupportedReason:
+      "openclaw CLI 没有对应的运行时驱动，装上也不能派发（与 multica 的 provider 清单对齐时补录）。",
   },
 ];
 
@@ -256,25 +276,34 @@ export function discoverAgentClis(options: DiscoverOptions = {}): DiscoveredAgen
  *
  * @param registered - `AgentRuntimeRegistry#list()` 的结果（含探测缓存）
  * @param discovered - 发现结果（默认现扫一次 PATH）
+ * @param signals - 与 discovery 同源的解析信号（PATH/PATHEXT/平台；测试注入用，
+ *   缺省用真实进程环境）——注册项的 installed 判定不得用另一套信号源（缺陷 3）
  */
 export function mergeAvailableRuntimes(
   registered: readonly RuntimeInfo[],
   discovered: readonly DiscoveredAgentCli[] = discoverAgentClis(),
+  signals: Pick<DiscoverOptions, "path" | "pathext" | "platform"> = {},
 ): AvailableRuntime[] {
   const merged: AvailableRuntime[] = [];
   const takenNames = new Set<string>();
   const takenPaths = new Set<string>();
+  const platform = signals.platform ?? process.platform;
+  const resolveSignals = {
+    ...(signals.path === undefined ? {} : { path: signals.path }),
+    ...(signals.pathext === undefined ? {} : { pathext: signals.pathext }),
+    platform,
+  };
 
   for (const info of registered) {
     // 注册项优先用 executable（不含 args）；老数据没有 executable 时回退 command
     const command = info.executable ?? info.command;
-    const resolved = resolveExecutable(command);
+    const resolved = resolveExecutable(command, resolveSignals);
     const installed = resolved !== null;
     const protocol = info.protocol ?? "acp";
     const supported = isSupportedProtocol(protocol);
     const probeStatus = info.probeStatus ?? "unprobed";
     takenNames.add(info.name);
-    takenPaths.add(pathKey(resolved ?? command));
+    takenPaths.add(pathKey(resolved ?? command, platform));
 
     merged.push({
       name: info.name,
@@ -300,7 +329,7 @@ export function mergeAvailableRuntimes(
   const rest = [...discovered].sort((a, b) => a.name.localeCompare(b.name));
   for (const cli of rest) {
     if (takenNames.has(cli.name)) continue;
-    const key = pathKey(cli.command);
+    const key = pathKey(cli.command, platform);
     if (takenPaths.has(key)) continue;
     takenNames.add(cli.name);
     takenPaths.add(key);
@@ -352,7 +381,7 @@ function registeredDetail(info: RuntimeInfo, supported: boolean, installed: bool
   return "已注册。";
 }
 
-/** 去重键：Windows 路径大小写不敏感 */
-function pathKey(path: string): string {
-  return process.platform === "win32" ? path.toLowerCase() : path;
+/** 去重键：Windows 路径大小写不敏感（平台与 discovery 同源，可注入） */
+function pathKey(path: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? path.toLowerCase() : path;
 }
