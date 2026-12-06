@@ -979,7 +979,7 @@ function AgentConfigPane({
               id="ag-rt"
               className="ag-form__select"
               value={runtime}
-              placeholder="runtime 注册名（对应成员库）"
+              placeholder="runtime 注册名（对应「运行时」页）"
               onChange={(e) => setRuntime(e.target.value)}
             />
           )}
@@ -1002,7 +1002,7 @@ function AgentConfigPane({
           </button>
         </div>
         {dropdown !== null && !manualMode && dropdown.length === 0 && (
-          <div className="ag-page__hint">暂无已注册 runtime —— 到「团队 · 成员库」添加，或用「手输」直接填注册名。</div>
+          <div className="ag-page__hint">暂无已注册 runtime —— 到「团队 · 运行时」注册本机已装的 cli，或用「手输」直接填注册名。</div>
         )}
       </div>
 

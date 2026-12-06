@@ -110,7 +110,7 @@ fengagent acp                # ACP 服务（stdio JSON-RPC，供 Multica 等客�
 
 > 前三条走 ACP（stdio JSON-RPC）；claude 不是 ACP，走 `claude -p --output-format stream-json`。
 
-3. WebUI 顶栏「**团队**」→ 子导航「**成员库**」：看到成员卡片即接入成功
+3. WebUI 顶栏「**团队**」→ 子导航「**运行时**」：看到运行时卡片即接入成功
    （卡片可探测运行时是否真的能拉起）。
 
 > 目标 Agent 自己的凭据：在 `runtimes.json` 对应条目的 `env` 里给，或让它读自己的配置文件。
@@ -118,13 +118,13 @@ fengagent acp                # ACP 服务（stdio JSON-RPC，供 Multica 等客�
 
 ## 5. 团队协作（派单 + 任务台账）
 
-WebUI 顶栏「**团队**」页，六个子视图（团队 / 任务库 / 成员库 / 技能库 / 智能体 / 小队）：
+WebUI 顶栏「**团队**」页，六个子视图（团队 / 任务库 / 运行时 / 技能库 / 智能体 / 小队）：
 
 - **团队**：左列团队列表（「新建团队」选成员）→ 右侧团队详情：**聊天流**里直接对话，
   也可以**派发任务**给某个成员（任务卡就地展开：状态 / 流式输出 / 耗时）；
 - **任务库**：跨团队任务台账，7 态筛选（created / dispatched / running / replied /
   failed / cancelled / expired），支持发起 / 取消 / 重试；
-- **成员库**：运行时注册表卡片（见 §4）。
+- **运行时**（原「成员库」）：运行时注册表卡片 + 本机自动发现的 agent cli（见 §4）。
 
 深链直达：`?view=teams`（团队）、`&sub=tasks`（任务库）、`&group=<id>`（某团队详情）。
 

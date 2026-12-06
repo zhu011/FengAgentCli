@@ -651,7 +651,7 @@ export function TeamsPage({ client, deepLink, onNavigate }: TeamsPageProps) {
           [
             ["teams", "团队"],
             ["tasks", `任务库 ${library.tasks.length || ""}`],
-            ["members", "成员库"],
+            ["members", "运行时"],
             ["skills", "技能库"],
             ["agents", "智能体"],
             ["squads", "小队"],

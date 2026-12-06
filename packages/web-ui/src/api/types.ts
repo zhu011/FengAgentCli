@@ -553,6 +553,8 @@ export interface RuntimeEntryInput {
 /** 可用 runtime 条目（已注册 + 本机自动发现的 agent cli 合并列表） */
 export interface AvailableRuntime {
   name: string;
+  /** 展示名（发现项才有；注册项前端用 name） */
+  label?: string;
   /** 可执行（discovered 项为绝对路径或 PATH 名） */
   command: string;
   /** 建议注册参数 */

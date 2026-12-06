@@ -258,6 +258,25 @@ try {
     const kimiOpt = await page.locator('[data-testid="runtime-select"] option[value="kimi"]').textContent();
     check("⑧b 已注册项带探测态（kimi · 在线）", (kimiOpt ?? "").includes("在线"), kimiOpt ?? "");
 
+    // ⑧c 运行时页（原「成员库」）：发现区列出未注册 fengagent（可一键注册）与 gemini（不支持灰卡）
+    await page.goto(`${BASE}/?view=teams&sub=members`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-testid="discovered-grid"]', { timeout: 8000 });
+    const fengCard = await page.locator('[data-discovered-name="fengagent"]').textContent();
+    check("⑧c 运行时页发现区：fengagent 未注册卡（含一键注册）",
+      (fengCard ?? "").includes("未注册") && (fengCard ?? "").includes("注册"), fengCard ?? "");
+    const gemCard = await page.locator('[data-discovered-name="gemini"]').textContent();
+    check("⑧d 运行时页发现区：gemini「已安装 · 不支持」灰卡", (gemCard ?? "").includes("已安装 · 不支持"), gemCard ?? "");
+    mkdirSync(OUT, { recursive: true });
+    await page.screenshot({ path: join(OUT, "discovery-runtime-page.png"), fullPage: true });
+
+    // 回配置页继续绑定链
+    await page.goto(`${BASE}/?view=teams&sub=agents`, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-agent-id="ui-bot"]', { timeout: 15_000 });
+    await page.locator('[data-agent-id="ui-bot"]').click();
+    await page.waitForSelector('[data-testid="agent-overview"]', { timeout: 8000 });
+    await page.locator('.tm-subnav__chip', { hasText: "配置" }).click();
+    await page.waitForSelector('[data-testid="runtime-select"]', { timeout: 8000 });
+
     // ⑨ gemini：已安装 · 不支持，且禁选
     const gemini = page.locator('[data-testid="runtime-select"] option[value="gemini"]');
     check("⑨ gemini 选项「已安装 · 不支持」且禁选（不冒充可绑定）",
@@ -288,7 +307,7 @@ try {
     // ⑩c 成员库：fengagent 卡片渲染
     await page.goto(`${BASE}/?view=teams&sub=members`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('[data-runtime-name="fengagent"]', { timeout: 15_000 });
-    check("⑩c 成员库：fengagent 注册卡片渲染", true);
+    check("⑩c 运行时页：fengagent 注册卡片渲染", true);
     mkdirSync(OUT, { recursive: true });
     await page.screenshot({ path: join(OUT, "discovery-members.png"), fullPage: true });
 

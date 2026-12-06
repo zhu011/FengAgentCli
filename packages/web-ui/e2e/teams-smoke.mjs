@@ -123,11 +123,11 @@ await check("团队内派单（带 groupId）→ 任务库打开新任务详情"
   await page.close();
 });
 
-// ⑥ 成员库子视图：运行时卡片
-await check("成员库子视图（运行时注册表）", async () => {
+// ⑥ 运行时子视图（原「成员库」）：运行时卡片
+await check("运行时子视图（运行时注册表）", async () => {
   const page = await newPage();
   await page.goto(`${BASE}/?view=teams&mock=1`);
-  await page.locator(".tm-subnav__chip", { hasText: "成员库" }).click();
+  await page.locator(".tm-subnav__chip", { hasText: "运行时" }).click();
   await page.locator(".ag-runtime-card__name", { hasText: "kimi" }).waitFor();
   await page.close();
 });

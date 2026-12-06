@@ -22,7 +22,7 @@ import {
   Send,
   Terminal,
 } from "lucide-react";
-import type { ApiClient } from "../api/client.ts";
+import { ApiError, type ApiClient } from "../api/client.ts";
 import { AgentTasksMock } from "../api/agent-tasks-mock.ts";
 import type {
   AgentTask,
@@ -31,6 +31,7 @@ import type {
   AgentTaskStatus,
   AgentTaskStreamEvent,
   RuntimeInfo,
+  AvailableRuntime,
 } from "../api/types.ts";
 import { formatDuration } from "../lib/format.ts";
 import { EMPTY_RUNTIME_FORM, formToEntry, validateRuntimeForm, type RuntimeFormValue } from "./runtime-form.ts";
@@ -186,7 +187,7 @@ export function useAgentTaskLibrary(
   return { runtimes, tasks, loading, error, reload, mergeTask, setError };
 }
 
-/** 成员库（原 Agents 总览）：运行时注册表卡片 + 添加/编辑/删除/探测验证 */
+/** 运行时（原「成员库」）：已注册 runtime 卡片 + 本机自动发现的 agent cli + 添加/编辑/删除/探测验证 */
 export function RuntimeLibraryView({
   runtimes,
   loading,
@@ -210,6 +211,57 @@ export function RuntimeLibraryView({
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+
+  // 本机自动发现（GET /api/runtimes/available 的 discovered 部分）：
+  // 接口未实现/拉取失败 → null，只显示注册表列表（与既有行为一致）
+  const [discovered, setDiscovered] = useState<AvailableRuntime[] | null>(null);
+  const [discoveryTick, setDiscoveryTick] = useState(0);
+  const [registering, setRegistering] = useState<string | null>(null);
+
+  const reloadDiscovered = useCallback(() => {
+    void (async () => {
+      try {
+        const list = await client.listAvailableRuntimes();
+        setDiscovered(list.filter((a) => !a.registered));
+      } catch {
+        setDiscovered(null);
+      }
+    })();
+  }, [client]);
+
+  useEffect(() => {
+    reloadDiscovered();
+  }, [reloadDiscovered, discoveryTick]);
+
+  /** 一键注册发现的 cli（预填发现字段；409 = 已注册，直接刷新列表） */
+  async function registerDiscovered(a: AvailableRuntime) {
+    if (registering !== null) return;
+    setRegistering(a.name);
+    setFormError(null);
+    setFormNotice(null);
+    try {
+      await client.createRuntime({
+        name: a.name,
+        command: a.command,
+        ...(a.args?.length ? { args: a.args } : {}),
+        ...(a.protocol === "claude-stream-json" ? { protocol: "claude-stream-json" as const } : {}),
+      });
+      setFormNotice(`已注册 ${a.name}（探测后显示在线状态）`);
+      onChanged();
+      setDiscoveryTick((t) => t + 1);
+    } catch (err) {
+      const conflict = err instanceof ApiError && err.status === 409;
+      if (conflict) {
+        setFormNotice(`${a.name} 已注册`);
+        onChanged();
+        setDiscoveryTick((t) => t + 1);
+      } else {
+        setFormError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setRegistering(null);
+    }
+  }
 
   function openCreate() {
     setEditing(null);
@@ -316,7 +368,7 @@ export function RuntimeLibraryView({
     <div className="ag-section">
       <div className="tm-libhead">
         <h2 className="ag-section__title">
-          <Cpu size={14} aria-hidden="true" /> 成员库
+          <Cpu size={14} aria-hidden="true" /> 运行时
         </h2>
         <div style={{ display: "flex", gap: 8 }}>
           <button type="button" className="ag-btn ag-btn--primary" onClick={openCreate}>
@@ -476,6 +528,69 @@ export function RuntimeLibraryView({
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* 本机自动发现（GET /api/runtimes/available 的 discovered 部分）：可派发的一键注册，不支持的标灰 */}
+      {discovered !== null && discovered.length > 0 && (
+        <div style={{ marginTop: 16 }}>
+          <div className="tm-libhead">
+            <h3 className="ag-section__title" style={{ opacity: 0.85 }}>
+              本机已安装（自动发现，未注册）
+            </h3>
+            <button
+              type="button"
+              className="ag-btn ag-btn--mini"
+              title="重新扫描 PATH（注册/卸载 cli 后点一下）"
+              onClick={() => setDiscoveryTick((t) => t + 1)}
+            >
+              重新扫描
+            </button>
+          </div>
+          <div className="ag-runtime-grid" data-testid="discovered-grid">
+            {discovered.map((a) => (
+              <div
+                key={a.name}
+                className="ag-runtime-card"
+                data-testid="discovered-card"
+                data-discovered-name={a.name}
+                style={a.supported ? undefined : { opacity: 0.65 }}
+              >
+                <div className="ag-runtime-card__head">
+                  <span className="ag-runtime-card__name">{a.label ?? a.name}</span>
+                  {a.supported ? (
+                    <span className="ag-chip ag-chip--muted">未注册</span>
+                  ) : (
+                    <span className="ag-chip ag-chip--muted">已安装 · 不支持</span>
+                  )}
+                  <span className="ag-dot ag-dot--muted" title={a.detail} />
+                </div>
+                <div className="ag-runtime-card__meta">
+                  {a.supported
+                    ? `${a.name} · ${a.protocol}${a.version ? ` · ${a.version}` : ""}`
+                    : a.detail ?? "已安装但当前不支持派发"}
+                </div>
+                <code className="ag-runtime-card__cmd">{a.command}{a.args?.length ? ` ${a.args.join(" ")}` : ""}</code>
+                <div className="ag-runtime-card__actions" style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                  {a.supported ? (
+                    <button
+                      type="button"
+                      className="ag-btn ag-btn--mini ag-btn--primary"
+                      disabled={registering !== null}
+                      title="用发现的 command/args/protocol 注册进运行时列表，之后可探测/绑定"
+                      onClick={() => void registerDiscovered(a)}
+                    >
+                      {registering === a.name ? "注册中…" : "注册"}
+                    </button>
+                  ) : (
+                    <span className="ag-runtime-card__meta" title={a.detail}>
+                      装上对应协议支持后即可派发
+                    </span>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

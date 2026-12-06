@@ -172,7 +172,7 @@ createdAt, dispatchedAt?, startedAt?, finishedAt?, durationMs?, acpSessionId?`�
 
 ### 7.1 增删改 + 探测验证（`/api/runtimes` 写接口）
 
-团队页「成员库」的添加/编辑/删除与「探测验证」按钮都落在这里，**失败必须带具体原因**：
+团队页「运行时」（原「成员库」）的添加/编辑/删除与「探测验证」按钮都落在这里，**失败必须带具体原因**：
 
 - **新增**：`name` 必填且要能当派发参数（`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`）、`command` 必填并
   **当场在 PATH 里解析**（找不到直接 `command_not_found`，不等 20s 探测）、`protocol` 缺省 `acp`。
