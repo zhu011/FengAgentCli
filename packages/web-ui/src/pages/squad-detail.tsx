@@ -13,10 +13,11 @@ import { ApprovalsPane } from "./approvals-pane.tsx";
 import { TaskPoolPane } from "./task-pool-pane.tsx";
 import type { ApiClient } from "../api/client.ts";
 import type { SquadSource } from "../api/squads-mock.ts";
-import type { AgentCard, SquadInfo, SquadMember, SquadRunNode } from "../api/types.ts";
+import type { AgentCard, SquadInfo, SquadMember, SquadRunNode, SquadBatchProgress } from "../api/types.ts";
 
 /** 运行状态文案（waiting_approval 等待审批 = DSH P2-2 等待态；blocked 留给 issue 语义） */
 const RUN_STATUS: Record<string, string> = {
+  partial: "部分完成（有成员失败）",
   running: "运行中",
   queued: "排队中",
   replied: "已完成",
@@ -368,27 +369,38 @@ export function SquadDetailView({
                   </div>
                   {runs
                     .filter((r) => r.parentRunId === root.id)
-                    .map((child) => (
-                      <div
-                        key={child.id}
-                        className="permission-grants__item"
-                        data-run-id={child.id}
-                        data-origin={child.origin ?? "member"}
-                        style={{ marginLeft: 24 }}
-                      >
-                        <span className="permission-grants__tool">{child.assignee}</span>
-                        <span
-                          className={`permission-grants__badge ${child.status === "waiting_approval" ? "permission-grants__badge--ask" : "permission-grants__badge--muted"}`}
-                          title={child.blockedReason ?? undefined}
-                        >
-                          {RUN_STATUS[child.status] ?? child.status}
-                          {child.status === "waiting_approval" && child.blockedReason ? ` · ${child.blockedReason.slice(0, 24)}` : ""}
-                        </span>
-                        <span className="ag-runtime-card__meta" style={{ marginLeft: "auto", opacity: 0.8 }}>
-                          {child.title}
-                        </span>
-                      </div>
-                    ))}
+                    .map((child) =>
+              child.origin === "batch" ? (
+                <BatchSection
+                  key={child.id}
+                  node={child}
+                  runs={runs}
+                  squadId={id}
+                  client={client}
+                  onChanged={() => void reload()}
+                />
+              ) : (
+                <div
+                  key={child.id}
+                  className="permission-grants__item"
+                  data-run-id={child.id}
+                  data-origin={child.origin ?? "member"}
+                  style={{ marginLeft: 24 }}
+                >
+                  <span className="permission-grants__tool">{child.assignee}</span>
+                  <span
+                    className={`permission-grants__badge ${child.status === "waiting_approval" ? "permission-grants__badge--ask" : "permission-grants__badge--muted"}`}
+                    title={child.blockedReason ?? undefined}
+                  >
+                    {RUN_STATUS[child.status] ?? child.status}
+                    {child.status === "waiting_approval" && child.blockedReason ? ` · ${child.blockedReason.slice(0, 24)}` : ""}
+                  </span>
+                  <span className="ag-runtime-card__meta" style={{ marginLeft: "auto", opacity: 0.8 }}>
+                    {child.title}
+                  </span>
+                </div>
+              ),
+            )}
                 </div>
               ))}
           </div>
@@ -440,6 +452,133 @@ export function SquadDetailView({
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+/* ────────────── 批次区（P3-3a：三层树中间层，成员 run 挂批次节点下） ────────────── */
+
+const TERMINAL_RUN_STATUS = new Set(["completed", "failed", "cancelled"]);
+
+function BatchSection({
+  node,
+  runs,
+  squadId,
+  client,
+  onChanged,
+}: {
+  node: SquadRunNode;
+  runs: SquadRunNode[];
+  squadId: string;
+  client: ApiClient;
+  onChanged: () => void;
+}) {
+  const members = runs.filter((r) => r.parentRunId === node.id);
+  const done = members.filter((m) => TERMINAL_RUN_STATUS.has(m.status)).length;
+  const failed = members.filter((m) => m.status === "failed").length;
+  const [expanded, setExpanded] = useState(false);
+  const [progress, setProgress] = useState<SquadBatchProgress | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  function toggle() {
+    const next = !expanded;
+    setExpanded(next);
+    if (next && progress === null) {
+      void client
+        .getBatchProgress(squadId, node.id)
+        .then(setProgress)
+        .catch(() => setProgress(null));
+    }
+  }
+
+  async function cancel() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await client.cancelBatch(squadId, node.id);
+      onChanged();
+    } catch {
+      onChanged();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div data-batch-id={node.id} style={{ marginLeft: 24 }}>
+      <div
+        className="permission-grants__item"
+        data-run-id={node.id}
+        data-origin="batch"
+        style={{ cursor: "pointer" }}
+        onClick={() => toggle()}
+      >
+        <span className="permission-grants__tool">批次</span>
+        <span
+          className={`permission-grants__badge ${node.status === "running" ? "permission-grants__badge--muted" : failed > 0 || node.status === "partial" ? "permission-grants__badge--ask" : "permission-grants__badge--allow"}`}
+          title={node.title}
+        >
+          {RUN_STATUS[node.status] ?? node.status} · {done}/{members.length}
+          {failed > 0 ? `（失败 ${failed}）` : ""}
+        </span>
+        <span className="ag-runtime-card__meta" style={{ marginLeft: "auto", opacity: 0.8 }}>
+          {node.title}
+        </span>
+        {node.status === "running" && (
+          <button
+            type="button"
+            className="permission-grants__revoke"
+            disabled={busy}
+            title="取消批次：未终态成员任务取消（已完成的结果保留）"
+            onClick={(e) => {
+              e.stopPropagation();
+              void cancel();
+            }}
+          >
+            取消批次
+          </button>
+        )}
+      </div>
+      {members.map((m) => (
+        <div
+          key={m.id}
+          className="permission-grants__item"
+          data-run-id={m.id}
+          data-origin="member"
+          style={{ marginLeft: 24 }}
+        >
+          <span className="permission-grants__tool">{m.assignee}</span>
+          <span
+            className={`permission-grants__badge ${m.status === "waiting_approval" ? "permission-grants__badge--ask" : "permission-grants__badge--muted"}`}
+            title={m.blockedReason ?? undefined}
+          >
+            {RUN_STATUS[m.status] ?? m.status}
+          </span>
+          <span className="ag-runtime-card__meta" style={{ marginLeft: "auto", opacity: 0.8 }}>
+            {m.title}
+          </span>
+        </div>
+      ))}
+      {expanded && (
+        <div className="ag-page__hint" data-testid="batch-detail" style={{ marginLeft: 24, marginTop: 4 }}>
+          {progress === null ? (
+            "批次详情加载中…"
+          ) : (
+            <>
+              <div>
+                {progress.batch.title} · join={progress.batch.joinMode} · 失败策略 {progress.batch.onMemberFailure} · 进度{" "}
+                {progress.progress.done}/{progress.progress.total}（失败 {progress.progress.failed}）
+              </div>
+              {progress.members.map((m) => (
+                <div key={m.taskId} style={{ opacity: 0.85 }}>
+                  {m.memberId}：{RUN_STATUS[m.status] ?? m.status}
+                  {m.resultPreview === "" ? "" : ` — ${m.resultPreview.slice(0, 80)}`}
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

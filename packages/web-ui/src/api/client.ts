@@ -63,6 +63,7 @@ import type {
   SquadInput,
   SquadMember,
   SquadRunNode,
+  SquadBatchProgress,
   ApprovalStatus,
   ApprovalScope,
   ApprovalRequest,
@@ -536,6 +537,25 @@ export class ApiClient {
     });
     if (!res.ok) throw await this.toApiError(res, "Failed to dispatch squad task");
     return (await res.json()) as { taskId: string };
+  }
+
+  /** GET /api/squads/:id/batches/:batchId — 批次进度读模型（P3-3a：成员清单 + done/total/failed） */
+  async getBatchProgress(squadId: string, batchId: string): Promise<SquadBatchProgress> {
+    const res = await fetch(
+      `${this.baseUrl}/api/squads/${encodeURIComponent(squadId)}/batches/${encodeURIComponent(batchId)}`,
+    );
+    if (!res.ok) throw await this.toApiError(res, "Failed to get batch progress");
+    return (await res.json()) as SquadBatchProgress;
+  }
+
+  /** POST /api/squads/:id/batches/:batchId/cancel — 取消批次（未终态成员取消，已完成结果保留） */
+  async cancelBatch(squadId: string, batchId: string): Promise<{ batch: { id: string; status: string } }> {
+    const res = await fetch(
+      `${this.baseUrl}/api/squads/${encodeURIComponent(squadId)}/batches/${encodeURIComponent(batchId)}/cancel`,
+      { method: "POST" },
+    );
+    if (!res.ok) throw await this.toApiError(res, "Failed to cancel batch");
+    return (await res.json()) as { batch: { id: string; status: string } };
   }
 
   /** GET /api/squads/:id/runs — 运行树（leader 父 + worker 子） */

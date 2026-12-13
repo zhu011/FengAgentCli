@@ -92,8 +92,8 @@ export interface SquadInfoDto {
   archived: boolean;
 }
 
-/** 运行树节点来源（P3-3：池任务认领也会进树） */
-export type SquadRunOrigin = "leader" | "member" | "pool";
+/** 运行树节点来源（P3-3：池任务认领进树；P3-3a：批次根节点） */
+export type SquadRunOrigin = "leader" | "member" | "pool" | "batch";
 
 /** 与 WebUI `SquadRunNode` 契约一致 */
 export interface SquadRunNodeDto {
@@ -109,9 +109,63 @@ export interface SquadRunNodeDto {
   agentTaskId: string | null;
   /**
    * 节点来源：`leader` = 队长；`member` = 队长派给成员；`pool` = 任务池认领
-   * （根节点、无 leader 父）。前端据此把池任务与队长派活区分展示。
+   * （根节点、无 leader 父）；`batch` = 批次根节点（P3-3a，成员 run 挂它下面）。
+   * 前端据此区分展示（批次节点带「批」徽标与 x/N 进度）。
    */
   origin: SquadRunOrigin;
+}
+
+/** 批次成员分配（P3-3a dispatchBatch 入参） */
+export interface BatchAssignment {
+  memberId: string;
+  content: string;
+}
+
+/** 批量派发入参（P3-3a：队长一次并行派给多个成员） */
+export interface DispatchBatchInput {
+  squadId: string;
+  leaderTaskId: string;
+  assignments: BatchAssignment[];
+  /** 成员失败策略：report（默认，只进汇报）/ retry（换人重试）/ skip */
+  onMemberFailure?: "report" | "retry" | "skip";
+  /** 批次标题（缺省取第一条正文首行） */
+  batchTitle?: string;
+}
+
+/** 批量派发结果（建完即返回，不阻塞队长） */
+export interface DispatchBatchResult {
+  batchId: string;
+  title: string;
+  joinMode: string;
+  onMemberFailure: string;
+  status: string;
+  dispatched: Array<{ memberId: string; taskId: string; runId: string }>;
+  rejected: Array<{ memberId: string; code: string; message: string }>;
+}
+
+/** 批次进度读模型（spec §5：前端不自己数子任务） */
+export interface BatchProgress {
+  batch: {
+    id: string;
+    squadId: string;
+    leaderTaskId: string;
+    title: string;
+    joinMode: string;
+    onMemberFailure: string;
+    status: string;
+    createdAt: string;
+    finishedAt: string | null;
+  };
+  members: Array<{
+    taskId: string;
+    runId: string | null;
+    memberId: string;
+    status: string;
+    startedAt: string | null;
+    endedAt: string | null;
+    resultPreview: string;
+  }>;
+  progress: { done: number; total: number; failed: number };
 }
 
 /** 派单结果（前端只需要 taskId） */
@@ -148,6 +202,10 @@ export interface SquadServiceOptions {
    * `mode_not_supported`（保持老装配可用的降级行为）。
    */
   auto?: SquadAutoCoordinator;
+  /** 批次并发上限（P3-3a；缺省 FENG_SQUAD_BATCH_MAX 或 8） */
+  batchMax?: number;
+  /** 批次失败换人重试上限（P3-3a retry 策略；缺省 FENG_SQUAD_MAX_REASSIGNMENTS 或 2） */
+  maxBatchReassignments?: number;
 }
 
 /** 成员派单入参 */
@@ -181,6 +239,13 @@ export class SquadService {
   private readonly wakeState = new Map<string, { count: number; signature: string }>();
   /** 已因审批唤醒过的请求 id（避免同一请求反复唤醒队长） */
   private readonly approvalWakes = new Set<string>();
+  /** 批次并发上限（超出排队 pending，成员终态时补派） */
+  private readonly batchMax: number;
+  /** 批次失败换人重试上限（retry 策略） */
+  private readonly maxBatchReassignments: number;
+  /** 批次 TTL（天；0/off/forever = 不清理，与运行历史同口径） */
+  private readonly batchTtlDays: number;
+  private batchTimer: ReturnType<typeof setInterval> | undefined;
 
   constructor(options: SquadServiceOptions) {
     this.store = options.store;
@@ -193,6 +258,29 @@ export class SquadService {
     this.waitTimeoutMs = options.waitTimeoutMs ?? 30 * 60_000;
     this.maxLeaderWakes = options.maxLeaderWakes ?? 5;
     this.auto = options.auto ?? null;
+    this.batchMax = Math.max(1, options.batchMax ?? envInt("FENG_SQUAD_BATCH_MAX", 8));
+    this.maxBatchReassignments = Math.max(
+      0,
+      options.maxBatchReassignments ?? envInt("FENG_SQUAD_MAX_REASSIGNMENTS", 2),
+    );
+    this.batchTtlDays = envTtlDays("FENG_RUN_HISTORY_TTL_DAYS", 30);
+    // 批次 TTL 清理（启动清一次 + 每 6 小时巡检；与 docs/RUN-HISTORY.md 同口径）
+    if (this.batchTtlDays > 0) {
+      this.sweepBatches();
+      this.batchTimer = setInterval(() => this.sweepBatches(), 6 * 60 * 60_000);
+      this.batchTimer.unref?.();
+    }
+  }
+
+  /** 批次 TTL 清理（终态批次连成员任务/run 一起删） */
+  private sweepBatches(): void {
+    try {
+      const cutoff = Date.now() - this.batchTtlDays * 86_400_000;
+      const removed = this.mapStore(() => this.store.deleteTerminalBatchesBefore(cutoff));
+      if (removed.length > 0) log.info("batch", `批次 TTL 清理 ${removed.length} 条（${this.batchTtlDays} 天口径）`);
+    } catch (err) {
+      log.warn("batch", `批次清理失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   // ──────────────────────────────────────────────
@@ -451,12 +539,375 @@ export class SquadService {
   }
 
   /** 小队运行树（leader 父 + worker 子，按开始时间升序） */
+  // ──────────────────────────────────────────────
+  // 批次（P3-3a：队长一次并行派给多个成员，join=all 汇合；docs/TEAM-PARALLEL.md）
+  // ──────────────────────────────────────────────
+
+  /**
+   * 批量派发：建批次 → 逐成员建任务并行派发（忙/超并发上限的排队 pending）。
+   * 建完即返回（rejected 名单），不阻塞队长；成员终态由 track 收口进批次汇合。
+   * 幂等：同队长任务 + 同标题 10s 内重复调用返回同一批次（防队长重试双派）。
+   */
+  async dispatchBatch(input: DispatchBatchInput): Promise<DispatchBatchResult> {
+    const squad = this.requireSquad(input.squadId);
+    if (squad.archivedAt !== undefined) {
+      throw new SquadServiceError("squad_archived", `小队「${input.squadId}」已归档，不能派单`);
+    }
+    const leaderTask = this.mapStore(() => this.store.getTask(input.leaderTaskId));
+    if (!leaderTask) throw new SquadServiceError("not_found", `队长任务不存在: ${input.leaderTaskId}`);
+    if (!leaderTask.isLeader) {
+      throw new SquadServiceError("bad_request", `任务 ${input.leaderTaskId} 不是队长任务`);
+    }
+    const assignments = input.assignments
+      .map((a) => ({ memberId: a.memberId.trim(), content: a.content.trim() }))
+      .filter((a) => a.content !== "");
+    if (assignments.length === 0) {
+      throw new SquadServiceError("bad_request", "assignments 不能为空（每条需 memberId + 非空 content）");
+    }
+    for (const a of assignments) {
+      if (!this.store.hasAgentMember(input.squadId, a.memberId)) {
+        throw new SquadServiceError("not_found", `成员不在小队里: ${a.memberId}`);
+      }
+    }
+    const title = input.batchTitle?.trim() || titleOf(assignments[0]!.content);
+    const onMemberFailure = input.onMemberFailure ?? "report";
+
+    // 幂等：近期同队长任务 + 同标题的 running 批次直接返回
+    const recent = this.mapStore(() => this.store.findRecentBatch(input.leaderTaskId, title, 10_000));
+    if (recent) {
+      const tasks = this.mapStore(() => this.store.listBatchTasks(recent.id));
+      return {
+        batchId: recent.id,
+        title,
+        joinMode: recent.joinMode,
+        onMemberFailure: recent.onMemberFailure,
+        status: recent.status,
+        dispatched: tasks
+          .filter((t) => t.agentTaskId !== undefined && t.runId !== undefined)
+          .map((t) => ({ memberId: t.assigneeId, taskId: t.id, runId: t.runId! })),
+        rejected: [],
+      };
+    }
+
+    const batch = this.mapStore(() =>
+      this.store.createBatch({
+        squadId: input.squadId,
+        leaderTaskId: input.leaderTaskId,
+        ...(leaderTask.runId === undefined ? {} : { leaderRunId: leaderTask.runId }),
+        title,
+        joinMode: "all",
+        onMemberFailure,
+      }),
+    );
+
+    // 小队侧忙判定（per-agent 串行围栏的批次版）：有在飞任务的成员进 rejected
+    const busyMembers = new Set(
+      this.mapStore(() => this.store.listTasks(input.squadId))
+        .filter(
+          (t) =>
+            !t.isLeader &&
+            (t.status === "pending" || t.status === "assigned" || t.status === "running" || t.status === "waiting_approval"),
+        )
+        .map((t) => t.assigneeId),
+    );
+    // 刚建的 pending 成员任务也占用围栏（同批内同一成员不重复派）
+    const dispatched: DispatchBatchResult["dispatched"] = [];
+    const rejected: DispatchBatchResult["rejected"] = [];
+    let inflight = 0;
+    // 超出并发上限的成员任务停在 pending（已建库），由 pumpBatch 在槽空出时补派
+
+    for (const a of assignments) {
+      if (busyMembers.has(a.memberId)) {
+        rejected.push({ memberId: a.memberId, code: "agent_busy", message: `成员 ${a.memberId} 有在飞任务` });
+        continue;
+      }
+      const task = this.mapStore(() =>
+        this.store.createTask({
+          squadId: input.squadId,
+          parentId: input.leaderTaskId,
+          isLeader: false,
+          assigneeId: a.memberId,
+          title: titleOf(a.content),
+          content: a.content,
+          status: "pending",
+          batchId: batch.id,
+        }),
+      );
+      busyMembers.add(a.memberId); // 同批内该成员不再接第二条
+      if (inflight >= this.batchMax) continue; // 排队：停 pending，成员终态时补派
+      inflight += 1;
+      const launched = await this.launchBatchMember(batch, task);
+      if (launched.ok) {
+        dispatched.push({ memberId: a.memberId, taskId: task.id, runId: launched.runId });
+      } else {
+        rejected.push({ memberId: a.memberId, code: "dispatch_failed", message: launched.error });
+      }
+    }
+
+    // 全员被拒：批次直接收口为 partial（不悬空）
+    if (dispatched.length === 0 && rejected.length > 0) {
+      this.mapStore(() => this.store.updateBatch(batch.id, { status: "partial", finishedAt: Date.now() }));
+    }
+    return {
+      batchId: batch.id,
+      title,
+      joinMode: batch.joinMode,
+      onMemberFailure: batch.onMemberFailure,
+      status: this.mapStore(() => this.store.getBatch(batch.id)?.status ?? "running"),
+      dispatched,
+      rejected,
+    };
+  }
+
+  /** 派一个批次成员：建 run（parentRunId = 批次节点 id，三层树）→ submit → track */
+  private async launchBatchMember(
+    batch: { id: string; squadId: string },
+    task: { id: string; assigneeId: string; title: string; content?: string },
+  ): Promise<{ ok: true; runId: string } | { ok: false; error: string }> {
+    const run = this.mapStore(() =>
+      this.store.createRun({
+        squadId: batch.squadId,
+        squadTaskId: task.id,
+        agentId: task.assigneeId,
+        parentRunId: batch.id,
+        title: task.title,
+      }),
+    );
+    this.store.updateTask(task.id, { runId: run.id });
+    try {
+      const agentTask = await this.tasks.submit({
+        agent: task.assigneeId,
+        content: this.composeMemberPrompt(task.assigneeId, task.content ?? task.title),
+      });
+      this.store.updateTask(task.id, { agentTaskId: agentTask.id, status: "running" });
+      this.store.updateRun(run.id, { status: "running" });
+      this.track(task.id);
+      return { ok: true, runId: run.id };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.mapStore(() =>
+        this.store.updateTask(task.id, { status: "failed", error: message, finishedAt: Date.now() }),
+      );
+      this.store.updateRun(run.id, { status: "failed", endedAt: Date.now() });
+      return { ok: false, error: message };
+    }
+  }
+
+  /** 成员终态后的批次钩子：换人重试（retry）→ 泵队列 → 汇合判定 */
+  private onBatchMemberTerminal(task: SquadTaskRecord): void {
+    const batchId = task.batchId;
+    if (batchId === undefined) return;
+    const batch = this.mapStore(() => this.store.getBatch(batchId));
+    if (!batch || batch.status !== "running") return;
+
+    // retry：失败成员换人重派（转派链 = 同批新任务，reassignmentCount 递增）
+    if (
+      task.status === "failed" &&
+      batch.onMemberFailure === "retry" &&
+      task.reassignmentCount < this.maxBatchReassignments
+    ) {
+      const reassigned = this.tryReassignBatchMember(batch, task);
+      if (reassigned) {
+        this.settleBatch(batch);
+        return; // 新任务在飞，批次继续
+      }
+    }
+    this.pumpBatch(batch);
+    this.settleBatch(batch);
+  }
+
+  /** 换一个空闲成员重派失败批员的活（同批新任务；没有空闲成员返回 false） */
+  private tryReassignBatchMember(
+    batch: { id: string; squadId: string; leaderTaskId: string },
+    failed: SquadTaskRecord,
+  ): boolean {
+    const content = failed.content ?? failed.title;
+    const busy = new Set(
+      this.mapStore(() => this.store.listTasks(batch.squadId))
+        .filter(
+          (t) =>
+            !t.isLeader &&
+            (t.status === "pending" || t.status === "assigned" || t.status === "running" || t.status === "waiting_approval"),
+        )
+        .map((t) => t.assigneeId),
+    );
+    const leaderId = this.store.getSquad(batch.squadId)?.leaderId ?? "";
+    const candidates = this.store
+      .listMembers(batch.squadId)
+      .filter(
+        (m) =>
+          m.memberType === "agent" &&
+          m.memberId !== failed.assigneeId &&
+          m.memberId !== leaderId && // 队长是编排者，不接成员的重试活
+          !busy.has(m.memberId),
+      );
+    if (candidates.length === 0) return false;
+    const next = candidates[0]!;
+    const task = this.mapStore(() =>
+      this.store.createTask({
+        squadId: batch.squadId,
+        parentId: batch.leaderTaskId,
+        isLeader: false,
+        assigneeId: next.memberId,
+        title: titleOf(content),
+        content,
+        status: "pending",
+        batchId: batch.id,
+      }),
+    );
+    this.store.updateTask(task.id, { reassignmentCount: failed.reassignmentCount + 1 });
+    log.info("batch", `批次 ${batch.id} 成员 ${failed.assigneeId} 失败，换人 ${next.memberId} 重派（第 ${failed.reassignmentCount + 1} 次）`);
+    void this.launchBatchMember(batch, task).then((r) => {
+      if (!r.ok) this.settleBatch(batch);
+    });
+    return true;
+  }
+
+  /** 泵批次队列：并发槽空出时补派 pending 成员 */
+  private pumpBatch(batch: { id: string; squadId: string }): void {
+    const members = this.mapStore(() => this.store.listBatchTasks(batch.id));
+    // 在飞 = 已派出的（assigned/running/waiting_approval）；pending 是队列本体，不占槽
+    const inflight = members.filter(
+      (m) => m.status === "assigned" || m.status === "running" || m.status === "waiting_approval",
+    ).length;
+    const slots = this.batchMax - inflight;
+    if (slots <= 0) return;
+    // busy = 已派出的（assigned/running/waiting_approval）；pending 是队列本体不算忙，
+    // 否则自己批次的排队成员会挡住自己的泵
+    const busy = new Set(
+      this.mapStore(() => this.store.listTasks(batch.squadId))
+        .filter(
+          (t) =>
+            !t.isLeader &&
+            (t.status === "assigned" || t.status === "running" || t.status === "waiting_approval"),
+        )
+        .map((t) => t.assigneeId),
+    );
+    const queued = members.filter((m) => m.status === "pending" && !busy.has(m.assigneeId)).slice(0, slots);
+    for (const m of queued) {
+      void this.launchBatchMember(batch, m).then((r) => {
+        if (!r.ok) this.settleBatch(batch);
+      });
+    }
+  }
+
+  /** 汇合判定（all）：全部成员终态 → 收口批次（有失败 → partial） */
+  private settleBatch(batch: { id: string }): void {
+    const fresh = this.mapStore(() => this.store.getBatch(batch.id));
+    if (!fresh || fresh.status !== "running") return;
+    const members = this.mapStore(() => this.store.listBatchTasks(batch.id));
+    const active = members.filter(
+      (m) => m.status === "pending" || m.status === "assigned" || m.status === "running",
+    );
+    if (active.length > 0) return;
+    const failed = members.some((m) => m.status === "failed");
+    this.mapStore(() =>
+      this.store.updateBatch(batch.id, { status: failed ? "partial" : "completed", finishedAt: Date.now() }),
+    );
+    log.info("batch", `批次 ${batch.id} 汇合完成（${failed ? "partial" : "completed"}，共 ${members.length} 个成员任务）`);
+  }
+
+  /** 取消批次：未终态成员任务走 agentTaskService.cancel（已完成的结果保留） */
+  async cancelBatch(squadId: string, batchId: string): Promise<{ batch: { id: string; status: string } }> {
+    const squad = this.requireSquad(squadId);
+    if (squad.archivedAt !== undefined) {
+      throw new SquadServiceError("squad_archived", `小队「${squadId}」已归档，不能取消批次`);
+    }
+    const batch = this.mapStore(() => this.store.getBatch(batchId));
+    if (!batch || batch.squadId !== squadId) {
+      throw new SquadServiceError("not_found", `批次不存在: ${batchId}`);
+    }
+    if (batch.status !== "running") return { batch: { id: batch.id, status: batch.status } };
+    const members = this.mapStore(() => this.store.listBatchTasks(batchId));
+    for (const m of members) {
+      if (m.status === "completed" || m.status === "failed" || m.status === "cancelled") continue;
+      if (m.agentTaskId !== undefined) {
+        try {
+          this.tasks.cancel(m.agentTaskId);
+        } catch {
+          // 已终态：track 的收口会带过来，不阻断其余成员取消
+        }
+      } else {
+        // 还在排队（没 agentTask）：直接落取消
+        this.mapStore(() => this.store.updateTask(m.id, { status: "cancelled", finishedAt: Date.now() }));
+        if (m.runId !== undefined) this.store.updateRun(m.runId, { status: "cancelled", endedAt: Date.now() });
+      }
+    }
+    const closed = this.mapStore(() =>
+      this.store.updateBatch(batchId, { status: "cancelled", finishedAt: Date.now() }),
+    );
+    return { batch: { id: closed.id, status: closed.status } };
+  }
+
+  /** 批次进度读模型（spec §5：前端不自己数子任务） */
+  batchProgress(squadId: string, batchId: string): BatchProgress {
+    const squad = this.requireSquad(squadId);
+    if (squad.archivedAt !== undefined) {
+      throw new SquadServiceError("squad_archived", `小队「${squadId}」已归档`);
+    }
+    const batch = this.mapStore(() => this.store.getBatch(batchId));
+    if (!batch || batch.squadId !== squadId) {
+      throw new SquadServiceError("not_found", `批次不存在: ${batchId}`);
+    }
+    const members = this.mapStore(() => this.store.listBatchTasks(batchId));
+    return {
+      batch: {
+        id: batch.id,
+        squadId: batch.squadId,
+        leaderTaskId: batch.leaderTaskId,
+        title: batch.title,
+        joinMode: batch.joinMode,
+        onMemberFailure: batch.onMemberFailure,
+        status: batch.status,
+        createdAt: new Date(batch.createdAt).toISOString(),
+        finishedAt: batch.finishedAt === undefined ? null : new Date(batch.finishedAt).toISOString(),
+      },
+      members: members.map((m) => {
+        const run = m.runId === undefined ? undefined : this.store.getRun(m.runId);
+        const preview = (m.result ?? m.error ?? "").replace(/\s+/g, " ").slice(0, 120);
+        return {
+          taskId: m.id,
+          runId: m.runId ?? null,
+          memberId: m.assigneeId,
+          status: m.status,
+          startedAt: run === undefined ? null : new Date(run.startedAt).toISOString(),
+          endedAt: m.finishedAt === undefined ? null : new Date(m.finishedAt).toISOString(),
+          resultPreview: preview,
+        };
+      }),
+      progress: {
+        done: members.filter((m) => m.status === "completed" || m.status === "failed" || m.status === "cancelled").length,
+        total: members.length,
+        failed: members.filter((m) => m.status === "failed").length,
+      },
+    };
+  }
+
   listRuns(squadId: string): SquadRunNodeDto[] {
     this.requireSquad(squadId);
     const tasks = new Map(this.store.listTasks(squadId).map((task) => [task.id, task]));
-    return this.store
+    const runs = this.store
       .listRuns(squadId)
       .map((run) => toRunDto(run, tasks.get(run.squadTaskId)));
+    // P3-3a：批次合成节点（成员 run 的 parentRunId = 批次 id → 三层树：
+    // 队长根 → 批次节点 → 成员节点）。批次节点不占 squad_run 行（横切分组），
+    // 这里按批次记录现造，进度由前端对成员节点计数。
+    const batches = this.mapStore(() => this.store.listBatches(squadId));
+    const batchNodes: SquadRunNodeDto[] = batches.map((b) => {
+      const leader = tasks.get(b.leaderTaskId);
+      return {
+        id: b.id,
+        assignee: leader?.assigneeId ?? "",
+        status: b.status,
+        title: b.title,
+        parentRunId: b.leaderRunId ?? null,
+        startedAt: new Date(b.createdAt).toISOString(),
+        blockedReason: null,
+        agentTaskId: null,
+        origin: "batch" as const,
+      };
+    });
+    return [...runs, ...batchNodes];
   }
 
   /** 小队任务台账（路由/测试/排障用） */
@@ -890,6 +1341,10 @@ export class SquadService {
         endedAt: finishedAt,
       });
     }
+    // P3-3a：批次成员终态 → 换人/泵队列/汇合（在队长唤醒判定之前）。
+    // 重读任务：上面的 task 是更新前的旧读（status 还是 running，retry 判定会失真）。
+    const freshBatchMember = this.store.getTask(squadTaskId);
+    if (freshBatchMember?.batchId !== undefined) this.onBatchMemberTerminal(freshBatchMember);
     if (task.isLeader) return;
     if (task.parentId !== undefined) this.maybeWakeLeader(task.parentId);
   }
@@ -1131,6 +1586,23 @@ export class SquadService {
       throw err;
     }
   }
+}
+
+/** 环境整数（批次并发上限等；非法值回退默认） */
+function envInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+/** 批次 TTL（天）：0/off/forever = 不清理（与 docs/RUN-HISTORY.md 同口径） */
+function envTtlDays(name: string, fallback: number): number {
+  const raw = (process.env[name] ?? "").trim().toLowerCase();
+  if (raw === "" ) return fallback;
+  if (raw === "0" || raw === "off" || raw === "forever") return 0;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
 /** AgentTask 状态 → 小队任务状态 */

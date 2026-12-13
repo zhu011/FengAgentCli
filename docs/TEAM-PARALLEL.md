@@ -1,4 +1,4 @@
-# 团队并行（P3-3 方案，未实现）
+# 团队并行（P3-3 方案；P3-3a 已落地）
 
 状态：**设计稿**。本文件只写增补面与取舍，代码未动；评审后再定实现范围。
 关联：`docs/AI-TEAM-PLATFORM-SPEC.md` §5.2.2 / §5.4.7、`docs/RUN-HISTORY.md`。
@@ -137,7 +137,7 @@
 
 | 期 | 内容 | 验收 |
 |---|---|---|
-| P3-3a | `dispatch_tasks` 批量建任务 + 批次记录 + `all` 汇合 | 一次调用 3 人，3 条子任务/运行树三层，全终态后队长收到一份汇总 |
+| P3-3a | `dispatch_tasks` 批量建任务 + 批次记录 + `all` 汇合（**已落地**：`squad_batch` 表、`GET /batches/:id`、`POST .../cancel`、并发上限 `FENG_SQUAD_BATCH_MAX`、批次 TTL 同运行历史；单测 `squad-batch.test.ts` 8 例 + e2e `smoke:batch` 10 例） | 一次调用 3 人，3 条子任务/运行树三层，全终态后队长收到一份汇总 |
 | P3-3b | `any` / `quorum` + 失败策略（report/retry/skip） | 部分失败不判死整批；重试产生转派链 |
 | P3-3c | 批次读模型 + 取消接口 + 前端分组/进度 | 运行树按批次分组，x/N 进度与失败名单可见 |
 

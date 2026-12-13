@@ -55,6 +55,7 @@ import {
   createEscalateApprovalTool,
   registerMcpTools,
   createDispatchTaskTool,
+  createDispatchTasksTool,
 } from "@fengagent/tools";
 import type {
   HookRegistry,
@@ -828,6 +829,17 @@ export async function createRuntimeAgent(
       squadService = null;
       approvalStore = null;
     }
+  }
+
+  // dispatch_tasks 工具（P3-3a）：小队队长把可拆分任务一次并行派给多个成员
+  //   （建批次 + join=all 汇合；成员终态后队长被唤醒收汇总）。 squadService 未装配时不注册。
+  if (squadService) {
+    const squadSvc = squadService;
+    toolRegistry.register(
+      createDispatchTasksTool(async (input) => {
+        return squadSvc.dispatchBatch(input);
+      }),
+    );
   }
 
   // 6.6 群聊（G1-G3）：群域已抽为 @fengagent/group-plugin 插件（P4 合流）——

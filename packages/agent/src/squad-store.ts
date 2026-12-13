@@ -104,6 +104,8 @@ export interface SquadTaskRecord {
   content?: string;
   result?: string;
   error?: string;
+  /** 所属批次（P3-3a 批量派发；普通/池任务为空） */
+  batchId?: string;
   createdAt: number;
   finishedAt?: number;
 }
@@ -119,6 +121,27 @@ export interface SquadRunRecord {
   title: string;
   startedAt: number;
   endedAt?: number;
+}
+
+/** 批次状态（P3-3a）：全部终态后按失败情况收敛 */
+export type SquadBatchStatus = "running" | "completed" | "partial" | "cancelled";
+
+/** 批次记录（P3-3a：队长一次并行派给多个成员，join=all 汇合） */
+export interface SquadBatchRecord {
+  id: string;
+  squadId: string;
+  /** 发起批次的队长任务 */
+  leaderTaskId: string;
+  /** 队长任务的 run（运行树里批次节点的父） */
+  leaderRunId?: string;
+  title: string;
+  /** 汇合模式（P3-3a 只实现 all；字段为后续 any/quorum 预留） */
+  joinMode: string;
+  /** 成员失败策略：report（默认）/ retry（换人重试）/ skip */
+  onMemberFailure: string;
+  status: SquadBatchStatus;
+  createdAt: number;
+  finishedAt?: number;
 }
 
 /** 错误码（路由层映射 HTTP 状态；与既有 runtimes/skills 契约同风格） */
@@ -207,6 +230,20 @@ interface TaskRow {
   content: string | null;
   result: string | null;
   error: string | null;
+  batch_id: string | null;
+  created_at: number;
+  finished_at: number | null;
+}
+
+interface BatchRow {
+  id: string;
+  squad_id: string;
+  leader_task_id: string;
+  leader_run_id: string | null;
+  title: string;
+  join_mode: string;
+  on_member_failure: string;
+  status: string;
   created_at: number;
   finished_at: number | null;
 }
@@ -335,12 +372,29 @@ export class SquadStore {
       );
 
       CREATE INDEX IF NOT EXISTS idx_squad_run_squad ON squad_run(squad_id, started_at ASC);
+
+      -- 批次（P3-3a：队长一次并行派给多个成员；join=all 汇合）
+      CREATE TABLE IF NOT EXISTS squad_batch (
+        id TEXT PRIMARY KEY,
+        squad_id TEXT NOT NULL,
+        leader_task_id TEXT NOT NULL,
+        leader_run_id TEXT,
+        title TEXT NOT NULL DEFAULT '',
+        join_mode TEXT NOT NULL DEFAULT 'all',
+        on_member_failure TEXT NOT NULL DEFAULT 'report',
+        status TEXT NOT NULL DEFAULT 'running',
+        created_at INTEGER NOT NULL,
+        finished_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_squad_batch_squad ON squad_batch(squad_id, created_at DESC);
     `);
     // 老库迁移：P2 第二阶段新增的列（CREATE TABLE IF NOT EXISTS 不会给已存在的表补列）
     this.ensureColumn("squad_task", "priority", "TEXT NOT NULL DEFAULT 'normal'");
     this.ensureColumn("squad_task", "reassignment_count", "INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("squad_task", "blocked_reason", "TEXT");
     this.ensureColumn("squad_task", "content", "TEXT");
+    // P3-3a：批次列 + 批次表（老库补列；squad_batch 表上面 IF NOT EXISTS 已建）
+    this.ensureColumn("squad_task", "batch_id", "TEXT");
   }
 
   // ──────────────────────────────────────────────
@@ -539,13 +593,14 @@ export class SquadStore {
     priority?: SquadTaskPriority;
     runId?: string;
     agentTaskId?: string;
+    batchId?: string;
   }): SquadTaskRecord {
     const id = input.id ?? `sqt_${Math.random().toString(36).slice(2, 10)}`;
     const at = this.now();
     this.db
       .query(
-        `INSERT INTO squad_task (id, squad_id, parent_id, is_leader, assignee_id, run_id, agent_task_id, title, status, attempt, priority, reassignment_count, blocked_reason, content, result, error, created_at, finished_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, NULL, ?, NULL, NULL, ?, NULL)`,
+        `INSERT INTO squad_task (id, squad_id, parent_id, is_leader, assignee_id, run_id, agent_task_id, title, status, attempt, priority, reassignment_count, blocked_reason, content, result, error, batch_id, created_at, finished_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, NULL, ?, NULL, NULL, ?, ?, NULL)`,
       )
       .run(
         id,
@@ -559,6 +614,7 @@ export class SquadStore {
         input.status ?? "pending",
         input.priority ?? "normal",
         input.content ?? null,
+        input.batchId ?? null,
         at,
       );
     return this.getTask(id)!;
@@ -643,6 +699,111 @@ export class SquadStore {
   }
 
   /** 建 run（运行树节点） */
+  // ──────────────────────────────────────────────
+  // 批次（P3-3a：队长一次并行派给多个成员，join=all 汇合）
+  // ──────────────────────────────────────────────
+
+  /** 建批次 */
+  createBatch(input: {
+    id?: string;
+    squadId: string;
+    leaderTaskId: string;
+    leaderRunId?: string;
+    title: string;
+    joinMode?: string;
+    onMemberFailure?: string;
+  }): SquadBatchRecord {
+    const id = input.id ?? `sqtb_${Math.random().toString(36).slice(2, 10)}`;
+    this.db
+      .query(
+        `INSERT INTO squad_batch (id, squad_id, leader_task_id, leader_run_id, title, join_mode, on_member_failure, status, created_at, finished_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, NULL)`,
+      )
+      .run(
+        id,
+        input.squadId,
+        input.leaderTaskId,
+        input.leaderRunId ?? null,
+        input.title,
+        input.joinMode ?? "all",
+        input.onMemberFailure ?? "report",
+        this.now(),
+      );
+    return this.getBatch(id)!;
+  }
+
+  /** 单条批次 */
+  getBatch(id: string): SquadBatchRecord | undefined {
+    const row = this.db.query("SELECT * FROM squad_batch WHERE id = ?").get(id) as BatchRow | null;
+    return row ? toBatch(row) : undefined;
+  }
+
+  /** 小队的全部批次（新→旧） */
+  listBatches(squadId: string): SquadBatchRecord[] {
+    const rows = this.db
+      .query("SELECT * FROM squad_batch WHERE squad_id = ? ORDER BY created_at DESC")
+      .all(squadId) as BatchRow[];
+    return rows.map(toBatch);
+  }
+
+  /** 批次的成员任务（在跑在前、终态按完成序） */
+  listBatchTasks(batchId: string): SquadTaskRecord[] {
+    const rows = this.db
+      .query(
+        "SELECT * FROM squad_task WHERE batch_id = ? ORDER BY (finished_at IS NULL), created_at ASC",
+      )
+      .all(batchId) as TaskRow[];
+    return rows.map(toTask);
+  }
+
+  /** 更新批次（收口用） */
+  updateBatch(
+    id: string,
+    patch: { status?: SquadBatchStatus; finishedAt?: number | null },
+  ): SquadBatchRecord {
+    const existing = this.getBatch(id);
+    if (!existing) throw new SquadStoreError("not_found", `批次不存在: ${id}`);
+    const finishedAt = patch.finishedAt === undefined ? (existing.finishedAt ?? null) : patch.finishedAt;
+    this.db
+      .query("UPDATE squad_batch SET status = ?, finished_at = ? WHERE id = ?")
+      .run(patch.status ?? existing.status, finishedAt, id);
+    return this.getBatch(id)!;
+  }
+
+  /** 幂等查找：同队长任务 + 同标题的近期批次（防队长重试双派） */
+  findRecentBatch(leaderTaskId: string, title: string, withinMs: number): SquadBatchRecord | undefined {
+    const row = this.db
+      .query(
+        "SELECT * FROM squad_batch WHERE leader_task_id = ? AND title = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1",
+      )
+      .get(leaderTaskId, title, this.now() - withinMs) as BatchRow | null;
+    return row ? toBatch(row) : undefined;
+  }
+
+  /** TTL 清理：终态批次早于 cutoff 的连成员任务/run 一起删（P3-3a 记录治理） */
+  deleteTerminalBatchesBefore(cutoff: number): string[] {
+    const rows = this.db
+      .query(
+        "SELECT id FROM squad_batch WHERE status != 'running' AND finished_at IS NOT NULL AND finished_at < ?",
+      )
+      .all(cutoff) as Array<{ id: string }>;
+    const removed: string[] = [];
+    const tx = this.db.transaction(() => {
+      for (const { id } of rows) {
+        this.db
+          .query(
+            "DELETE FROM squad_run WHERE squad_task_id IN (SELECT id FROM squad_task WHERE batch_id = ?)",
+          )
+          .run(id);
+        this.db.query("DELETE FROM squad_task WHERE batch_id = ?").run(id);
+        this.db.query("DELETE FROM squad_batch WHERE id = ?").run(id);
+        removed.push(id);
+      }
+    });
+    tx();
+    return removed;
+  }
+
   createRun(input: {
     id?: string;
     squadId: string;
@@ -836,6 +997,7 @@ function toTask(row: TaskRow): SquadTaskRecord {
     ...(row.content === null || row.content === "" ? {} : { content: row.content }),
     ...(row.result === null ? {} : { result: row.result }),
     ...(row.error === null ? {} : { error: row.error }),
+    ...(row.batch_id === null ? {} : { batchId: row.batch_id }),
     createdAt: row.created_at,
     ...(row.finished_at === null ? {} : { finishedAt: row.finished_at }),
   };
@@ -894,6 +1056,26 @@ function toMemberRuntimeStatus(value: string): SquadMemberRuntimeStatus {
     default:
       return "idle";
   }
+}
+
+/** 行 → 批次（状态未知按 running，宁可继续跟踪） */
+function toBatch(row: BatchRow): SquadBatchRecord {
+  const status =
+    row.status === "completed" || row.status === "partial" || row.status === "cancelled"
+      ? row.status
+      : "running";
+  return {
+    id: row.id,
+    squadId: row.squad_id,
+    leaderTaskId: row.leader_task_id,
+    ...(row.leader_run_id === null ? {} : { leaderRunId: row.leader_run_id }),
+    title: row.title,
+    joinMode: row.join_mode,
+    onMemberFailure: row.on_member_failure,
+    status,
+    createdAt: row.created_at,
+    ...(row.finished_at === null ? {} : { finishedAt: row.finished_at }),
+  };
 }
 
 /** 行 → run */

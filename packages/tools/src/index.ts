@@ -74,6 +74,14 @@ export type {
   DispatchTaskRequest,
   DispatchTaskHandler,
 } from "./builtin/dispatch-task.ts";
+export { createDispatchTasksTool } from "./builtin/dispatch-tasks.ts";
+export type {
+  DispatchTasksInput,
+  DispatchTasksMetadata,
+  DispatchTasksOutcome,
+  DispatchTasksRequest,
+  DispatchTasksHandler,
+} from "./builtin/dispatch-tasks.ts";
 export { createGroupTools } from "./builtin/group-tools.ts";
 export type { GroupToolHandler, GroupToolsOptions } from "./builtin/group-tools.ts";
 export {

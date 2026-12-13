@@ -886,9 +886,37 @@ export interface SquadRunNode {
   agentTaskId: string | null;
   /**
    * 节点来源（P3-3）：`leader` = 队长；`member` = 队长派给成员；
-   * `pool` = 任务池认领（根节点、无 leader 父）。缺省按 member 兼容。
+   * `pool` = 任务池认领（根节点、无 leader 父）；`batch` = 批次根节点
+   * （P3-3a，成员 run 挂它下面，三层树）。缺省按 member 兼容。
    */
-  origin?: "leader" | "member" | "pool";
+  origin?: "leader" | "member" | "pool" | "batch";
+}
+
+/* ─── P3-3a：批次（团队并行；GET /api/squads/:id/batches/:batchId） ── */
+
+/** 批次进度读模型（spec §5：前端不自己数子任务） */
+export interface SquadBatchProgress {
+  batch: {
+    id: string;
+    squadId: string;
+    leaderTaskId: string;
+    title: string;
+    joinMode: string;
+    onMemberFailure: string;
+    status: "running" | "completed" | "partial" | "cancelled" | string;
+    createdAt: string;
+    finishedAt: string | null;
+  };
+  members: Array<{
+    taskId: string;
+    runId: string | null;
+    memberId: string;
+    status: string;
+    startedAt: string | null;
+    endedAt: string | null;
+    resultPreview: string;
+  }>;
+  progress: { done: number; total: number; failed: number };
 }
 
 /** 创建/编辑小队载荷 */

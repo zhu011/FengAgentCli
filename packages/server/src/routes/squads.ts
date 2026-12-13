@@ -13,6 +13,9 @@
  * | POST | `/api/squads/:id/leader` | 换队长（必须是成员） |
  * | POST | `/api/squads/:id/tasks` | 派单（leader 建完即返回；auto 由协调器算法分配） |
  * | GET | `/api/squads/:id/runs` | 运行树（leader 父 + worker 子；含 waiting_approval） |
+ * | POST | `/api/squads/:id/batches` | 批量派发（P3-3a：队长一次并行派多成员，join=all） |
+ * | GET | `/api/squads/:id/batches/:batchId` | 批次进度读模型（成员清单 + done/total/failed） |
+ * | POST | `/api/squads/:id/batches/:batchId/cancel` | 取消批次（未终态成员取消，结果保留） |
  * | GET | `/api/squads/:id/coordinator` | auto 协调器状态（成员/任务计数/事件流） |
  * | POST | `/api/squads/:id/coordinator/tick` | 推进协调器时钟（冷却恢复 + 补派排队任务） |
  *
@@ -217,6 +220,51 @@ export function createSquadRoutes(service: SquadService): Hono {
     c.header("Cache-Control", "no-cache");
     try {
       return c.json(service.listRuns(c.req.param("id")));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  // P3-3a：批量派发（建完即返回 rejected 名单，不阻塞队长）
+  app.post("/:id/batches", async (c) => {
+    const body = await readJson(c);
+    if (body instanceof Response) return body;
+    const raw = Array.isArray(body.assignments) ? body.assignments : [];
+    const onMemberFailure = pickString(body, "onMemberFailure");
+    try {
+      const result = await service.dispatchBatch({
+        squadId: c.req.param("id"),
+        leaderTaskId: pickString(body, "leaderTaskId") ?? "",
+        assignments: raw.flatMap((item) => {
+          if (item === null || typeof item !== "object") return [];
+          const rec = item as Record<string, unknown>;
+          const memberId = typeof rec.memberId === "string" ? rec.memberId : typeof rec.agent === "string" ? rec.agent : "";
+          const content = typeof rec.content === "string" ? rec.content : typeof rec.task === "string" ? rec.task : "";
+          return memberId === "" || content === "" ? [] : [{ memberId, content }];
+        }),
+        ...(onMemberFailure === "retry" || onMemberFailure === "skip" ? { onMemberFailure } : {}),
+        ...(pickString(body, "batchTitle") !== undefined ? { batchTitle: pickString(body, "batchTitle") } : {}),
+      });
+      return c.json(result, 201);
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  // P3-3a：批次进度读模型（spec §5）
+  app.get("/:id/batches/:batchId", (c) => {
+    c.header("Cache-Control", "no-cache");
+    try {
+      return c.json(service.batchProgress(c.req.param("id"), c.req.param("batchId")));
+    } catch (err) {
+      return fail(c, err);
+    }
+  });
+
+  // P3-3a：取消批次（已完成成员的结果保留）
+  app.post("/:id/batches/:batchId/cancel", async (c) => {
+    try {
+      return c.json(await service.cancelBatch(c.req.param("id"), c.req.param("batchId")));
     } catch (err) {
       return fail(c, err);
     }
