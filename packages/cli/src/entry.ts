@@ -74,7 +74,7 @@ export async function main(argv: string[]): Promise<void> {
 
     // 模型/工具/上下文/存储/图/loop 全部经 createRuntime 装配；
     // 每个会话一个 RuntimeAgent 实例，共享同一 runtime（ctx.storage / ctx.graph）
-    const runtimeResult = await createRuntimeAgent();
+    const runtimeResult = await createRuntimeAgent({ enableIntegrations: true });
     const config = runtimeResult.config;
 
     log.info("main", `serve mode (createRuntime) provider=${config.provider}, model=${config.model}, autoApproveTools=${config.autoApproveTools}`);
@@ -94,6 +94,14 @@ export async function main(argv: string[]): Promise<void> {
       sessionStore: runtimeResult.sessionStore ?? undefined,
       // per-message LLM-judge（评测模块 judgeMessage）
       llmClient: runtimeResult.llmClient,
+      // P2 小队与负责人确认（/api/squads + /api/approvals）
+      ...(runtimeResult.squadService
+        ? { squads: { service: runtimeResult.squadService } }
+        : {}),
+      // P1 外部平台入站触发：GitHub 轮询 + 飞书 WS 长连接（/api/integrations）
+      ...(runtimeResult.integrationService
+        ? { integrations: { service: runtimeResult.integrationService } }
+        : {}),
       // Permissions 面板「收回」：permissions.json 规则列表 / 撤销 + 撤销后重载
       permissionRules: {
         workdir: process.cwd(),

@@ -126,3 +126,24 @@ export type {
   CreateRuntimeAgentOptions,
   CreateRuntimeAgentResult,
 } from "./create-runtime-agent.ts";
+
+// 外部平台入站触发（P1：GitHub 轮询 + 飞书 WS）
+export {
+  IntegrationService,
+  IntegrationStore,
+  IntegrationEventLog,
+  createIntegrationRoutes,
+  createConnectorFactory,
+  buildAgentPrompt,
+  buildIdempotencyKey,
+} from "./integrations/index.ts";
+export type {
+  IntegrationRecord,
+  IntegrationRule,
+  IntegrationEvent,
+  IntegrationDto,
+  IntegrationDetailDto,
+  IntegrationEventDto,
+  IntegrationServiceOptions,
+  NormalizedEvent,
+} from "./integrations/index.ts";

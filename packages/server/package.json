@@ -37,6 +37,7 @@
     "zod": "^3.23.0",
     "@fengagent/groups": "workspace:*",
     "@fengagent/group-plugin": "workspace:*",
+    "@larksuiteoapi/node-sdk": "^1.77.0",
     "@modelcontextprotocol/sdk": "^1.30.0"
   }
 }

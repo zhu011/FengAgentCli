@@ -35,6 +35,8 @@ import { createSettingsRoutes, type SettingsRouteSource } from "./routes/setting
 import { createSkillRoutes } from "./routes/skills.ts";
 import { createSquadRoutes } from "./routes/squads.ts";
 import { createApprovalRoutes } from "./routes/approvals.ts";
+import { createIntegrationRoutes } from "./integrations/index.ts";
+import type { IntegrationService } from "./integrations/index.ts";
 import type { SquadService } from "./squad-service.ts";
 import { SkillService } from "./skill-service.ts";
 import { createAgentRoutes, createRunRoutes } from "./routes/agents.ts";
@@ -162,6 +164,13 @@ export interface ServerOptions {
     service: SquadService;
     humanOwner?: string;
   };
+  /**
+   * 外部平台入站触发（P1：`/api/integrations`）。
+   *
+   * 缺省不挂载 —— 前端「集成」子视图显示未就绪；生产入口 `entry.ts` 会传
+   * `createRuntimeAgent().integrationService`。
+   */
+  integrations?: { service: IntegrationService };
 }
 
 /**
@@ -324,6 +333,11 @@ export function createApp(options: ServerOptions): {
         options.squads.humanOwner === undefined ? "owner" : options.squads.humanOwner,
       ),
     );
+  }
+
+  // 外部平台入站触发（P1）：集成配置 + 事件日志（GitHub 轮询 / 飞书 WS）。
+  if (options.integrations) {
+    app.route("/api/integrations", createIntegrationRoutes(options.integrations.service));
   }
 
   // 静态文件服务（生产模式托管 WebUI 构建产物）

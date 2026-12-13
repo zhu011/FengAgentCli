@@ -66,6 +66,7 @@ import type {
 import { createContextManager } from "@fengagent/context";
 import type { ContextManager } from "@fengagent/context";
 import { AgentTaskService } from "./agent-task-service.ts";
+import { IntegrationService } from "./integrations/index.ts";
 import { SquadService } from "./squad-service.ts";
 import { SquadAutoCoordinator } from "./squad-auto.ts";
 import { SkillService } from "./skill-service.ts";
@@ -246,6 +247,14 @@ export interface CreateRuntimeAgentOptions {
   workdir?: string;
   /** 是否启用会话持久化（默认 true） */
   enableSessionStore?: boolean;
+  /**
+   * 是否装配并启动外部平台入站触发器（默认 false）。
+   *
+   * 只有**长驻的 HTTP 服务**（`fengagent serve` / server entry）才该开：
+   * ACP 模式每次 Multica 任务都会新建一个进程，若在那边启动飞书 WS，会撞上
+   * 「一个应用同时只允许一条长连接」的限制，也会把同一条事件重复派发 N 次。
+   */
+  enableIntegrations?: boolean;
 }
 
 export interface CreateRuntimeAgentResult {
@@ -310,6 +319,11 @@ export interface CreateRuntimeAgentResult {
    * `enableSessionStore=false` 或初始化失败时为 null。
    */
   agentGroupOrchestrator: GroupOrchestrator | null;
+  /**
+   * 外部平台入站触发（P1：GitHub 轮询 + 飞书 WS）。
+   * `enableSessionStore=false` 或初始化失败时为 null（`/api/integrations` 不挂载）。
+   */
+  integrationService: IntegrationService | null;
   agentDefinitionLoader: ReturnType<typeof createAgentDefinitionLoader>;
   subagentRunner: SubagentRunner;
   hookRegistry: HookRegistry;
@@ -831,6 +845,38 @@ export async function createRuntimeAgent(
     }
   }
 
+  // 6.5c 外部平台入站触发（P1）：GitHub 出站轮询 + 飞书 WS 长连接。
+  //     装配与 agentTaskService / squadService 同模式；连接器失败只降级该集成的
+  //     status=error，不阻断宿主启动（`/api/integrations` 仍可配置/排查）。
+  //     非白名单发送者走 approvalStore（与小队审批同一张表、同一套裁决入口）。
+  let integrationService: IntegrationService | null = null;
+  if (enableStore && (options.enableIntegrations ?? false)) {
+    const ttlRaw = options.env?.FENG_INTEGRATIONS_EVENT_TTL_DAYS;
+    const eventTtlDays =
+      ttlRaw !== undefined && ttlRaw.trim() !== "" && Number.isFinite(Number(ttlRaw))
+        ? Number(ttlRaw)
+        : undefined;
+    try {
+      integrationService = new IntegrationService({
+        dataRoot: dataDir,
+        ...(agentTaskService === null ? {} : { tasks: agentTaskService }),
+        ...(approvalStore === null ? {} : { approvals: approvalStore }),
+        agents: agentRegistry,
+        ...(eventTtlDays === undefined ? {} : { eventTtlDays }),
+        humanOwner,
+      });
+      // FENG_INTEGRATIONS_AUTOSTART=0：只装服务不建连（测试/离线排障）
+      if ((options.env?.FENG_INTEGRATIONS_AUTOSTART ?? "1") !== "0") {
+        await integrationService.start();
+      }
+    } catch (err) {
+      process.stderr.write(
+        `Warn: 入站触发服务不可用（${dataDir}）：${err instanceof Error ? err.message : String(err)}\n`,
+      );
+      integrationService = null;
+    }
+  }
+
   // dispatch_tasks 工具（P3-3a）：小队队长把可拆分任务一次并行派给多个成员
   //   （建批次 + join=all 汇合；成员终态后队长被唤醒收汇总）。 squadService 未装配时不注册。
   if (squadService) {
@@ -1086,6 +1132,7 @@ export async function createRuntimeAgent(
     agentTaskService,
     squadService,
     approvalStore,
+    integrationService,
     runRetention,
     runHistoryPolicy,
     agentRegistry,

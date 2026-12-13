@@ -34,7 +34,7 @@ async function main() {
   // 与 CLI `serve` 共用同一装配：createRuntimeAgent
   // 模型/工具/上下文/存储/图/loop 全部经 createRuntime 插件化装配；
   // 每个会话一个 RuntimeAgent 实例，共享同一 runtime（ctx.storage / ctx.graph）
-  const runtimeResult = await createRuntimeAgent();
+  const runtimeResult = await createRuntimeAgent({ enableIntegrations: true });
   const runtimeConfig = runtimeResult.config;
 
   log.info("main", `runtime agent ready provider=${runtimeConfig.provider}, model=${runtimeConfig.model}`);
@@ -61,6 +61,10 @@ async function main() {
     // P2 小队与负责人确认（/api/squads + /api/approvals）；初始化失败时为 undefined
     ...(runtimeResult.squadService
       ? { squads: { service: runtimeResult.squadService } }
+      : {}),
+    // P1 外部平台入站触发：GitHub 轮询 + 飞书 WS 长连接（/api/integrations）
+    ...(runtimeResult.integrationService
+      ? { integrations: { service: runtimeResult.integrationService } }
       : {}),
     // 群聊页 + 群工具（G1）；初始化失败时为 undefined → `/api/groups` 不挂载
     ...(runtimeResult.agentGroupService

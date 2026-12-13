@@ -20,7 +20,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentRegistry, SquadStore } from "@fengagent/agent";
-import type { AgentTaskRecord } from "@fengagent/agent";
 import { SquadService } from "../squad-service.ts";
 import type { AgentTaskDto, AgentTaskService as AgentTaskServiceType } from "../agent-task-service.ts";
 
