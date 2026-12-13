@@ -64,6 +64,9 @@ import type {
   SquadMember,
   SquadRunNode,
   SquadBatchProgress,
+  IntegrationDto,
+  IntegrationDetailDto,
+  IntegrationEventDto,
   ApprovalStatus,
   ApprovalScope,
   ApprovalRequest,
@@ -537,6 +540,80 @@ export class ApiClient {
     });
     if (!res.ok) throw await this.toApiError(res, "Failed to dispatch squad task");
     return (await res.json()) as { taskId: string };
+  }
+
+  // ────────────────────────────────────────────────────────────────────────
+  // 外部平台入站触发（P1：GitHub 轮询 + 飞书 WS）
+  // ──────────────────────────────────────────────────────────────────
+
+  /** GET /api/integrations — 集成列表（启停状态/最后事件/错误） */
+  async listIntegrations(): Promise<IntegrationDto[]> {
+    const res = await fetch(`${this.baseUrl}/api/integrations`);
+    if (!res.ok) throw await this.toApiError(res, "Failed to list integrations");
+    const body = (await res.json()) as { integrations: IntegrationDto[] };
+    return body.integrations;
+  }
+
+  /** GET /api/integrations/:id — 集成详情（规则 + 凭据引用名，不回真值） */
+  async getIntegration(id: string): Promise<IntegrationDetailDto> {
+    const res = await fetch(`${this.baseUrl}/api/integrations/${encodeURIComponent(id)}`);
+    if (!res.ok) throw await this.toApiError(res, "Failed to get integration");
+    return (await res.json()) as IntegrationDetailDto;
+  }
+
+  /** POST /api/integrations — 新增/编辑（凭据永远只存 secret:// 引用） */
+  async upsertIntegration(body: Record<string, unknown>): Promise<IntegrationDetailDto> {
+    const res = await fetch(`${this.baseUrl}/api/integrations`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw await this.toApiError(res, "Failed to save integration");
+    return (await res.json()) as IntegrationDetailDto;
+  }
+
+  /** POST /api/integrations/:id/enabled — 启停 */
+  async setIntegrationEnabled(id: string, enabled: boolean): Promise<IntegrationDto> {
+    const res = await fetch(`${this.baseUrl}/api/integrations/${encodeURIComponent(id)}/enabled`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    if (!res.ok) throw await this.toApiError(res, "Failed to toggle integration");
+    return (await res.json()) as IntegrationDto;
+  }
+
+  /** POST /api/integrations/:id/test — 连通性测试 */
+  async testIntegration(id: string): Promise<{ ok: boolean; message?: string }> {
+    const res = await fetch(`${this.baseUrl}/api/integrations/${encodeURIComponent(id)}/test`, { method: "POST" });
+    if (!res.ok) throw await this.toApiError(res, "Failed to test integration");
+    return (await res.json()) as { ok: boolean; message?: string };
+  }
+
+  /** POST /api/integrations/:id/poll — 手动轮询一次（GitHub；演示/排障用） */
+  async pollIntegration(id: string): Promise<{ polled: number; matched: number }> {
+    const res = await fetch(`${this.baseUrl}/api/integrations/${encodeURIComponent(id)}/poll`, { method: "POST" });
+    if (!res.ok) throw await this.toApiError(res, "Failed to poll integration");
+    return (await res.json()) as { polled: number; matched: number };
+  }
+
+  /** DELETE /api/integrations/:id — 删除 */
+  async deleteIntegration(id: string): Promise<{ ok: boolean }> {
+    const res = await fetch(`${this.baseUrl}/api/integrations/${encodeURIComponent(id)}`, { method: "DELETE" });
+    if (!res.ok) throw await this.toApiError(res, "Failed to delete integration");
+    return (await res.json()) as { ok: boolean };
+  }
+
+  /** GET /api/integrations/events — 事件日志（倒序；含建任务/审批状态） */
+  async listIntegrationEvents(query: { limit?: number; integration?: string } = {}): Promise<IntegrationEventDto[]> {
+    const params = new URLSearchParams();
+    if (query.limit) params.set("limit", String(query.limit));
+    if (query.integration) params.set("integration", query.integration);
+    const qs = params.toString();
+    const res = await fetch(`${this.baseUrl}/api/integrations/events${qs ? `?${qs}` : ""}`);
+    if (!res.ok) throw await this.toApiError(res, "Failed to list integration events");
+    const body = (await res.json()) as { events: IntegrationEventDto[] };
+    return body.events;
   }
 
   /** GET /api/squads/:id/batches/:batchId — 批次进度读模型（P3-3a：成员清单 + done/total/failed） */

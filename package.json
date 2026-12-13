@@ -77,6 +77,7 @@
     "smoke:runtimes": "node packages/web-ui/e2e/runtimes-smoke.mjs",
     "smoke:discovery": "node packages/web-ui/e2e/runtime-discovery-smoke.mjs",
     "smoke:batch": "node packages/web-ui/e2e/batch-smoke.mjs",
+    "smoke:integrations": "node packages/web-ui/e2e/integrations-smoke.mjs",
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs"

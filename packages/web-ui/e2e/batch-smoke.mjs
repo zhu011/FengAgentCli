@@ -157,6 +157,10 @@ try {
   check("⑥b 批次下成员行渲染（3 个）", memberRows === 3, String(memberRows));
   await batchRow.locator(".permission-grants__item").first().click();
   await page.waitForSelector('[data-testid="batch-detail"]', { timeout: 8000 });
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="batch-detail"]')?.textContent?.includes("join="),
+    null, { timeout: 8000 },
+  );
   const detail = await page.locator('[data-testid="batch-detail"]').textContent();
   check("⑥c 批次详情展开（join=all + 进度 + 成员清单）",
     (detail ?? "").includes("join=all") && (detail ?? "").includes("3/3") && (detail ?? "").includes("m1"),

@@ -42,9 +42,10 @@ import {
 import { SkillLibraryView } from "./skill-views.tsx";
 import { AgentsView } from "./agents-view.tsx";
 import { SquadsView } from "./squads-view.tsx";
+import { IntegrationsView } from "./integrations-view.tsx";
 
 /** 团队页子视图 */
-type TeamsSubView = "teams" | "tasks" | "members" | "skills" | "agents" | "squads";
+type TeamsSubView = "teams" | "tasks" | "members" | "skills" | "agents" | "squads" | "integrations";
 
 interface TeamsPageProps {
   client: ApiClient;
@@ -207,7 +208,7 @@ export function TeamsPage({ client, deepLink, onNavigate }: TeamsPageProps) {
   // 子视图 + 选中态（URL 参数初始化；页内切换用 replaceState 同步，避免历史堆叠）
   const [subView, setSubView] = useState<TeamsSubView>(() => {
     const s = new URLSearchParams(window.location.search).get("sub");
-    return s === "tasks" || s === "members" || s === "skills" || s === "agents" || s === "squads" ? s : "teams";
+    return s === "tasks" || s === "members" || s === "skills" || s === "agents" || s === "squads" || s === "integrations" ? s : "teams";
   });
   const [libTaskId, setLibTaskId] = useState<string | null>(null);
 
@@ -699,6 +700,8 @@ export function TeamsPage({ client, deepLink, onNavigate }: TeamsPageProps) {
         <AgentsView client={client} />
       ) : subView === "squads" ? (
         <SquadsView client={client} onGoAgents={() => changeSubView("agents")} />
+      ) : subView === "integrations" ? (
+        <IntegrationsView client={client} />
       ) : subView === "members" ? (
         <RuntimeLibraryView
           runtimes={library.runtimes}

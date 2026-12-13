@@ -919,6 +919,67 @@ export interface SquadBatchProgress {
   progress: { done: number; total: number; failed: number };
 }
 
+/* ─── 外部平台入站触发（GET/POST /api/integrations；P1） ── */
+
+/** 集成平台（P1：github + feishu） */
+export type IntegrationPlatform = "github" | "feishu";
+/** 入站模式：GitHub 出站轮询 / 飞书 WS 长连接 */
+export type IntegrationMode = "github-poll" | "feishu-ws";
+export type IntegrationStatus = "running" | "stopped" | "error";
+
+/** 集成列表条目（凭据只回引用名与是否已配置，永不回真值） */
+export interface IntegrationDto {
+  id: string;
+  name: string;
+  platform: IntegrationPlatform;
+  type: IntegrationMode;
+  enabled: boolean;
+  status: IntegrationStatus;
+  lastEventAt?: string;
+  lastError?: string;
+  ruleCount: number;
+  credentials: Array<{ key: string; ref: string; hasValue: boolean }>;
+}
+
+/** 集成详情（列表字段 + 规则 + 非敏感配置） */
+export interface IntegrationDetailDto extends IntegrationDto {
+  rules: IntegrationRule[];
+  config: Record<string, unknown>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 触发规则（platform 特定：repo/events/labels/sender/whitelist…） */
+export interface IntegrationRule {
+  id: string;
+  name?: string;
+  /** 目标智能体（白名单直接跑；非白名单走审批） */
+  agent?: string;
+  whitelist?: string[];
+  events?: string[];
+  repos?: string[];
+  labels?: string[];
+  maxTasksPerHour?: number;
+  /** 规则原样透传（platform 特定字段），前端不解析 */
+  [key: string]: unknown;
+}
+
+/** 事件日志条目（倒序；含建任务/审批状态） */
+export interface IntegrationEventDto {
+  id: string;
+  integration: string;
+  integrationName: string;
+  type: string;
+  summary: string;
+  createdAt: string;
+  status: string;
+  sender: string;
+  /** 建了任务才有（跳运行树） */
+  dispatchedTaskId?: string;
+  /** 走了审批才有 */
+  approvalStatus?: "pending" | "approved" | "denied";
+}
+
 /** 创建/编辑小队载荷 */
 export interface SquadInput {
   id?: string;
